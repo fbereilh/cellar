@@ -77,6 +77,7 @@
 	import { nowMs, subscribeNow, runNowMs, subscribeRunNow } from '$lib/now.svelte';
 	import { cmSearchHighlight, setCmSearch, activeCmMatch } from '$lib/cmSearchHighlight';
 	import { kernelCompletion, tabStartsCompletion } from '$lib/kernelCompletion';
+	import { FOUR_SPACE_INDENT, dedentLines, hasSelection, indentAtCaret } from '$lib/editorIndent';
 	import { kernelDocTooltip, docTooltipOpen, showKernelDocs } from '$lib/kernelDocTooltip';
 	import type { KernelIntrospectHandle } from '$lib/kernelIntrospect';
 	import { findOccurrences, type CellHighlight, type HighlightField } from '$lib/searchHighlight';
@@ -1554,53 +1555,59 @@
 
 	/**
 	 * Tab. Accepts the open suggestion if there is one (so a second Tab commits what
-	 * the first offered - Jupyter's feel), else asks for completions.
+	 * the first offered - Jupyter's feel), else completes, else indents.
 	 *
-	 * Returns false - NOT HANDLED - in THREE cases: a cell with no live-kernel
-	 * completion (`kernelIntrospectFor()` is null, i.e. anything but a plain Python
-	 * code cell), no editor, or a caret with nothing before it on its line to
-	 * complete (`tabStartsCompletion`). The dispatcher then leaves the keystroke
-	 * entirely alone, so Tab still moves focus out of the editor exactly as it did
-	 * before this feature existed: the keyboard user's way out, and the reason
-	 * binding Tab needs no indent binding beside it.
+	 * It completes only in a cell with live-kernel completion (`kernelIntrospectFor()`
+	 * is non-null, i.e. a plain Python code cell), with no selection, and with
+	 * something before the caret on its line (`tabStartsCompletion`). Everywhere else
+	 * it indents through `indentAtCaret`: the selected lines, or one indent unit at
+	 * the caret. That is Jupyter's rule, and it keeps Tab inside the editor. Escape
+	 * is the keyboard way out: it leaves edit mode.
 	 *
-	 * The handle gate is the SAME condition its sibling `requestKernelDocs` applies,
-	 * and it is load-bearing rather than symmetry: `startCompletion` reports handled
-	 * whenever `autocompletion()` is installed, which `basicSetup` does for EVERY
-	 * cell type, so without it Tab was swallowed in a markdown, raw or chat cell -
-	 * which contribute no completion source at all, so the key did nothing and took
-	 * the escape hatch with it - and opened PYTHON file-local names in a mojo cell.
+	 * The handle gate is a correctness condition, not symmetry with Shift+Tab:
+	 * `startCompletion` reports handled whenever `autocompletion()` is installed,
+	 * which `basicSetup` does for EVERY cell type, so without it Tab would open
+	 * nothing in a markdown, raw or chat cell instead of indenting, and would open
+	 * PYTHON file-local names in a mojo cell.
 	 *
-	 * A FOURTH decline covers an ACTIVE SNIPPET FIELD. `@codemirror/lang-python` ships
-	 * snippets (`def`, `for`, `class`, …) whose `apply` installs `addSnippetKeymap` at
-	 * `Prec.highest`, binding Tab to `nextSnippetField`; the notebook's dispatcher is a
-	 * window CAPTURE listener that `stopPropagation`s, so it runs BEFORE that keymap.
-	 * Declining - rather than calling the command here - lets the keystroke fall
-	 * through, so CodeMirror keeps owning field navigation unchanged.
+	 * It declines (false) only with no editor or an ACTIVE SNIPPET FIELD.
+	 * `@codemirror/lang-python` ships snippets (`def`, `for`, `class`, …) whose `apply`
+	 * installs `addSnippetKeymap` at `Prec.highest`, binding Tab to `nextSnippetField`;
+	 * the notebook's dispatcher is a window CAPTURE listener that `stopPropagation`s,
+	 * so it runs BEFORE that keymap. Declining - rather than calling the command here -
+	 * lets the keystroke fall through, so CodeMirror keeps owning field navigation.
 	 */
 	function requestCompletion(): boolean {
-		if (!kernelIntrospectFor()) return false;
 		if (!view) return false;
 		if (hasNextSnippetField(view.state)) return false;
 		// An open suggestion is accepted first, so Tab-Tab is a complete gesture.
 		if (acceptCompletion(view)) return true;
 		// `startCompletion` ALWAYS reports handled once `autocompletion()` is
-		// installed, so the decline has to be decided here - see `tabStartsCompletion`.
-		if (!tabStartsCompletion(view.state, view.state.selection.main.head)) return false;
-		return startCompletion(view);
+		// installed, so the choice has to be made here - see `tabStartsCompletion`.
+		if (
+			kernelIntrospectFor() &&
+			!hasSelection(view.state) &&
+			tabStartsCompletion(view.state, view.state.selection.main.head)
+		)
+			return startCompletion(view);
+		return indentAtCaret(view);
 	}
 
 	/**
-	 * Shift+Tab. Declines (false) for a cell with no live-kernel docs to show, and -
-	 * for the reason given above `requestCompletion` - while a snippet field is
-	 * active, so `prevSnippetField` still moves BACK through a snippet's fields.
+	 * Shift+Tab. Shows the live kernel's docs under the same conditions Tab completes
+	 * under: a cell with a live-kernel handle, no selection, and something before the
+	 * caret on its line. Everywhere else it dedents the caret's line or the selected
+	 * lines. It declines (false) while a snippet field is active, for the reason given
+	 * above `requestCompletion`, so `prevSnippetField` still moves BACK through a
+	 * snippet's fields.
 	 */
 	function requestKernelDocs(): boolean {
+		const v = buildEditor();
+		if (hasPrevSnippetField(v.state)) return false;
 		const handle = kernelIntrospectFor();
-		if (!handle) return false;
-		if (view && hasPrevSnippetField(view.state)) return false;
-		buildEditor();
-		return view ? showKernelDocs(view, handle) : false;
+		if (handle && !hasSelection(v.state) && tabStartsCompletion(v.state, v.state.selection.main.head))
+			return showKernelDocs(v, handle);
+		return dedentLines(v);
 	}
 
 	const language = new Compartment();
@@ -1615,6 +1622,8 @@
 	// `codemirror_mode: python`, i.e. Modular itself says to highlight Mojo with the
 	// Python mode. Do not "fix" this to plain text; a real Mojo grammar is only worth
 	// it if the syntaxes drift far enough apart to matter.
+	// Python, Mojo and Rust also take a four-space indent unit, which Tab inserts and
+	// Enter's auto-indent uses. The other grammars keep CodeMirror's default unit.
 	function langFor() {
 		if (cell.cell_type === 'markdown') return markdown();
 		if (isRaw) return [];
@@ -1626,8 +1635,8 @@
 		if (isSql) return sql();
 		// Rust is its own language with its own kernel, so it gets the Rust grammar and
 		// no `#|` directive highlight (`#` opens an attribute there, not a comment).
-		if (isRust) return rustLanguage;
-		return [python(), directiveCommentHighlight]; // mojo: python(), per Mojo's own language_info
+		if (isRust) return [rustLanguage, FOUR_SPACE_INDENT];
+		return [python(), directiveCommentHighlight, FOUR_SPACE_INDENT]; // mojo: python(), per Mojo's own language_info
 	}
 	// The same grammar choice, for the static (no-editor) render. Kept in lockstep
 	// with `langFor` so the read-only view highlights like the editor it precedes -

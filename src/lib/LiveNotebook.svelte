@@ -4844,13 +4844,10 @@
 		'paste-below': () => pasteCells('below'),
 		'paste-above': () => pasteCells('above'),
 		'split-cell': () => splitActiveCell(),
-		// Tab / Shift+Tab. Both DECLINE (`false`) rather than swallow the keystroke
-		// wherever they do not apply - a cell a Python kernel cannot honestly answer
-		// about (markdown, raw, chat, SQL, or any cell of a Mojo notebook), no editor,
-		// or - for Tab - nothing completable before the caret on its line - so Tab
-		// still moves focus out of the editor exactly as it did before, which is the
-		// keyboard user's way out.
-		// `?? false` covers the no-registered-API case for the same reason.
+		// Tab / Shift+Tab: complete and show docs where the kernel applies, indent
+		// and dedent everywhere else (see `requestCompletion` in `Cell.svelte`).
+		// Escape, which leaves edit mode, is the keyboard way out of the editor.
+		// `?? false` leaves the key alone when no cell API is registered.
 		'kernel-complete': () => apiOf(activeId)?.startCompletion() ?? false,
 		'kernel-docs': () => apiOf(activeId)?.showKernelDocs() ?? false,
 		// One action, both registry entries: the command-mode `e` and the global

@@ -148,6 +148,15 @@ async function closePopup(page: Page, i: number) {
 
 const docTooltip = (page: Page) => page.getByTestId('kernel-doc-tooltip');
 
+/** Cell `i`'s editor text, one `.cm-line` per line, spaces intact. */
+function cellText(page: Page, i: number): Promise<string> {
+	return page
+		.getByTestId('cell')
+		.nth(i)
+		.locator('.cm-line')
+		.evaluateAll((lines) => lines.map((l) => l.textContent ?? '').join('\n'));
+}
+
 /**
  * The text CodeMirror currently has SELECTED in cell `i`'s editor.
  *
@@ -326,16 +335,45 @@ test('the tooltip closes on a caret move and on an edit, like the editor’s oth
 	await expect(docTooltip(page)).toHaveCount(0);
 });
 
-test('Tab with nothing to complete still leaves the editor - the keyboard way out', async ({ page }) => {
+test('Tab at the start of a line indents, focus stays, and Escape is the way out', async ({ page }) => {
 	await openNotebook(page);
-	// Binding Tab must not trap a keyboard user in the editor. Where completion does
-	// not apply the action reports NOT HANDLED, so the keystroke keeps its default.
-	await typeInto(page, 1, '   ');
-	await expect(page.evaluate(() => document.activeElement?.className ?? '')).resolves.toContain('cm-content');
+	// A LIVE kernel, so this is the "nothing before the caret" rule and not merely
+	// "there is no kernel to ask".
+	await seedLiveNames(page);
+	const cell = await typeInto(page, 1, 'x = 1');
+	await page.keyboard.press('Home');
 	await page.keyboard.press('Tab');
-	await expect
-		.poll(() => page.evaluate(() => document.activeElement?.className ?? ''))
-		.not.toContain('cm-content');
+	await expect.poll(() => cellText(page, 1)).toBe('    x = 1');
+	await expect(cell.locator('.cm-content')).toBeFocused();
+	await expect(cell.locator('.cm-tooltip-autocomplete')).toHaveCount(0);
+
+	// Shift+Tab at the same place dedents rather than asking for docs.
+	await page.keyboard.press('Shift+Tab');
+	await expect.poll(() => cellText(page, 1)).toBe('x = 1');
+	await expect(cell.locator('.cm-content')).toBeFocused();
+	await expect(docTooltip(page)).toHaveCount(0);
+
+	// The keyboard way out of the editor is Escape, which leaves edit mode.
+	await page.keyboard.press('Escape');
+	await expect(cell.locator('.cm-content')).not.toBeFocused();
+});
+
+test('Tab and Shift+Tab indent and dedent every selected line', async ({ page }) => {
+	await openNotebook(page);
+	await seedLiveNames(page);
+	const cell = await typeInto(page, 1, 'a = 1\nb = 2');
+	await page.keyboard.press('ControlOrMeta+a');
+	await page.keyboard.press('Tab');
+	await expect.poll(() => cellText(page, 1)).toBe('    a = 1\n    b = 2');
+	await expect(cell.locator('.cm-tooltip-autocomplete')).toHaveCount(0);
+	await page.keyboard.press('Tab');
+	await expect.poll(() => cellText(page, 1)).toBe('        a = 1\n        b = 2');
+	await page.keyboard.press('Shift+Tab');
+	await expect.poll(() => cellText(page, 1)).toBe('    a = 1\n    b = 2');
+	await expect(docTooltip(page)).toHaveCount(0);
+	await page.keyboard.press('Shift+Tab');
+	await expect.poll(() => cellText(page, 1)).toBe('a = 1\nb = 2');
+	await expect(cell.locator('.cm-content')).toBeFocused();
 });
 
 test('Tab still walks a snippet’s fields - the editor keeps its own binding', async ({ page }) => {
@@ -381,28 +419,25 @@ test('Tab still walks a snippet’s fields - the editor keeps its own binding', 
 	await closePopup(page, 1);
 });
 
-test('Tab is not swallowed in a cell the kernel cannot answer about', async ({ page }) => {
+test('Tab indents rather than completes in a cell the kernel cannot answer about', async ({ page }) => {
 	await openNotebook(page);
 	// A LIVE kernel throughout, so this is the scoping rule and not merely "there is
 	// nothing to complete": the same key, in the same notebook, at the same moment,
-	// completes in the Python cell below and declines in the markdown one.
+	// completes in the Python cell below and indents in the markdown one.
 	await seedLiveNames(page);
 
 	// Markdown: `basicSetup` installs `autocompletion()` for EVERY cell, so a Tab
-	// that reported handled here would be swallowed for nothing - markdown brings no
-	// completion source at all - and would take with it the keyboard user's only way
-	// out of the editor.
-	await typeInto(page, 2, 'cellar_live_mark');
-	await expect(page.evaluate(() => document.activeElement?.className ?? '')).resolves.toContain('cm-content');
+	// that asked for completion here would open nothing - markdown brings no
+	// completion source at all. It inserts the editor's default indent unit instead.
+	const md = await typeInto(page, 2, 'cellar_live_mark');
 	await page.keyboard.press('Tab');
-	await expect
-		.poll(() => page.evaluate(() => document.activeElement?.className ?? ''))
-		.not.toContain('cm-content');
-	// And no Python names were offered for prose on the way out.
-	await expect(page.getByTestId('cell').nth(2).locator('.cm-tooltip-autocomplete')).toHaveCount(0);
+	await expect.poll(() => cellText(page, 2)).toBe('cellar_live_mark  ');
+	await expect(md.locator('.cm-content')).toBeFocused();
+	// And no Python names were offered for prose.
+	await expect(md.locator('.cm-tooltip-autocomplete')).toHaveCount(0);
 
 	// The control: the identical text in a PYTHON code cell still completes from the
-	// live kernel, so the decline above is the cell type and not a dead binding.
+	// live kernel, so the indent above is the cell type and not a dead binding.
 	await typeInto(page, 1, 'cellar_live_mark');
 	await closePopup(page, 1);
 	await page.keyboard.press('Tab');
