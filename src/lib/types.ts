@@ -221,17 +221,16 @@ export interface CellRegisterApi {
 	editorOverlayOpen: () => boolean;
 	/**
 	 * Tab: accept the open completion, else ask for one (the kernel's live names
-	 * plus CodeMirror's file-local ones). Returns false for a cell with no
-	 * live-kernel completion (anything but a plain Python code cell), when there is
-	 * no editor, or when the caret has nothing before it on its line to complete, so
-	 * the keystroke keeps its default behaviour and Tab still leaves the editor.
+	 * plus CodeMirror's file-local ones), else indent. It indents in a cell with no
+	 * live-kernel completion (anything but a plain Python code cell), with a
+	 * selection, or when the caret has nothing before it on its line. Returns false
+	 * only with no editor or an active snippet field, which owns Tab itself.
 	 */
 	startCompletion: () => boolean;
 	/**
 	 * Shift+Tab: show this cell's kernel documentation tooltip, or expand the one
-	 * already open. Returns false for a cell that has no live-kernel docs to show
-	 * (markdown, raw, chat, SQL, or any cell of a Mojo notebook), so the keystroke
-	 * is not swallowed there.
+	 * already open. Dedents instead wherever Tab would indent rather than complete.
+	 * Returns false only with an active snippet field, which owns Shift+Tab itself.
 	 */
 	showKernelDocs: () => boolean;
 	/**

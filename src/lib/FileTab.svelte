@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
-	import { EditorView, type ViewUpdate } from '@codemirror/view';
+	import { EditorView, keymap, type ViewUpdate } from '@codemirror/view';
 	import { Annotation, Compartment, EditorState, type Extension } from '@codemirror/state';
 	import { basicSetup } from 'codemirror';
+	import { acceptCompletion } from '@codemirror/autocomplete';
 	import { python } from '@codemirror/lang-python';
 	import { markdown } from '@codemirror/lang-markdown';
 	import { json as jsonLang } from '@codemirror/lang-json';
@@ -12,6 +13,7 @@
 	import { toml as tomlMode } from '@codemirror/legacy-modes/mode/toml';
 	import { EDITOR_THEME } from '$lib/editorTheme';
 	import { directiveCommentHighlight } from '$lib/directiveComment';
+	import { FOUR_SPACE_INDENT, dedentLines, indentAtCaret } from '$lib/editorIndent';
 	import { gitGutterExtension, setGitBaseline } from '$lib/gitGutter';
 	import MarkdownView from '$lib/MarkdownView.svelte';
 	import HtmlPreview from '$lib/HtmlPreview.svelte';
@@ -204,7 +206,7 @@
 		// bodies, so the python branch gets that highlight too - scoped here rather
 		// than in `EDITOR_THEME`, which every other kind below shares and where `#|`
 		// carries no such meaning. See `directiveComment.ts`.
-		if (q.endsWith('.py')) return [python(), directiveCommentHighlight];
+		if (q.endsWith('.py')) return [python(), directiveCommentHighlight, FOUR_SPACE_INDENT];
 		if (q.endsWith('.md') || q.endsWith('.markdown')) return markdown();
 		if (q.endsWith('.json') || q.endsWith('.ipynb')) return jsonLang();
 		if (q.endsWith('.yml') || q.endsWith('.yaml')) return yamlLang();
@@ -715,6 +717,14 @@
 				extensions: [
 					basicSetup,
 					langFor(path),
+					// Tab accepts an open suggestion, else indents. Shift+Tab dedents. The
+					// same keys as a notebook cell (`editorIndent.ts`). Default precedence,
+					// so a snippet's own Tab binding still walks its fields. In a view-only
+					// tab both decline and Tab moves focus on. Escape then Tab, CodeMirror's
+					// own tab-focus gesture, is the keyboard way out of an editable one.
+					keymap.of([
+						{ key: 'Tab', run: (v) => acceptCompletion(v) || indentAtCaret(v), shift: dedentLines }
+					]),
 					// After `basicSetup` so the change bar is the rightmost gutter, hard
 					// against the code (VS Code's placement).
 					gitGutterExtension(),

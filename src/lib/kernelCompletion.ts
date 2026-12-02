@@ -84,14 +84,12 @@ function inDontCompleteNode(state: EditorState, pos: number): boolean {
 const VALID_FOR = /^[\w$]*$/;
 
 /**
- * Is a Tab at `pos` a COMPLETION gesture, or should it keep its default meaning?
+ * Is a Tab at `pos` a COMPLETION gesture, or an indent?
  *
- * Jupyter's rule, and it is what makes binding Tab admissible at all: completion
- * needs something before the caret to complete. With only whitespace (or nothing)
- * between the line start and the caret, Tab is NOT a completion gesture, the
- * notebook's action reports NOT HANDLED, and the keystroke keeps doing exactly what
- * it did before this feature existed - moving focus out of the editor. That is the
- * keyboard user's way out, and without it Tab would trap them in a cell.
+ * Jupyter's rule: completion needs something before the caret to complete. With
+ * only whitespace (or nothing) between the line start and the caret, Tab indents
+ * instead (`indentAtCaret` in `editorIndent.ts`), and Shift+Tab dedents rather than
+ * showing docs.
  *
  * Deliberately WIDER than `COMPLETABLE_BEFORE`, which decides whether to ask the
  * kernel while merely TYPING. A Tab after `open('` is an explicit request and

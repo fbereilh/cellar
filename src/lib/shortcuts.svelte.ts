@@ -393,30 +393,28 @@ export const DEFAULT_SHORTCUTS: Shortcut[] = [
 	// Neither shadows a typable character (`typesACharacter` is false for a key
 	// name longer than one character), so Settings raises no hazard for them.
 	{
-		// Jupyter's completion key. Cellar bound nothing to Tab before, so the
-		// keystroke fell through to the browser and moved focus out of the editor -
-		// and it STILL does wherever completion does not apply, because the action
-		// returns NOT HANDLED there rather than swallowing the key. It declines on
-		// BOTH counts: a cell with no live-kernel completion (anything but a plain
-		// Python code cell - markdown, raw, chat, SQL and a Mojo notebook's cells offer no Python names
-		// to complete), and a caret with nothing before it on its line. That is what
-		// keeps a keyboard user's way out of the editor intact, and it is the only
-		// reason this can be bound at all without also adding an indent binding.
+		// Jupyter's completion key, and the indent key wherever completion does not
+		// apply. It completes only in a plain Python code cell with live-kernel
+		// completion, no selection, and something before the caret on its line.
+		// Everywhere else it indents: the selected lines, or one indent unit at the
+		// caret. Escape, which leaves edit mode, is the keyboard way out of the editor.
+		// See `requestCompletion` in `Cell.svelte`.
 		id: 'kernel-complete',
 		keys: ['Tab'],
 		mode: 'edit',
 		category: 'Kernel',
-		description: 'Complete at the cursor (accepts the open suggestion)'
+		description: 'Complete at the cursor, or indent where there is nothing to complete'
 	},
 	{
 		// Jupyter's docs key: signature + docstring, then the full documentation on a
 		// second press. Escape dismisses it, handled by the editor itself exactly as
-		// it dismisses the completion popup.
+		// it dismisses the completion popup. Where Tab would indent rather than
+		// complete, this dedents instead.
 		id: 'kernel-docs',
 		keys: ['Shift-Tab'],
 		mode: 'edit',
 		category: 'Kernel',
-		description: 'Show documentation for the object at the cursor'
+		description: 'Show documentation for the object at the cursor, or dedent'
 	},
 	{
 		// TWO entries, one action, deliberately - a binding carries a single `mode`
