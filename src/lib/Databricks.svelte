@@ -1322,9 +1322,12 @@
 	 * Settings copy promised it applied to every project that had not set its own.
 	 *
 	 * Safe to run at any time precisely BECAUSE of the direction: a project with an
-	 * answer of its own always wins, and every keystroke writes that answer through
-	 * `setUi` (which updates the client cache synchronously), so a re-read while the
-	 * user is typing returns exactly what they typed and can never clobber it.
+	 * answer of its own always wins, and the seed acts only when the STORED affixes move
+	 * (`seededPrefix`/`seededPostfix` hold what the fields last took from the store or
+	 * wrote to it). A storable keystroke is written through `setUi` and recorded there,
+	 * so a re-read while typing finds nothing new. A refused keystroke (a separator) is
+	 * never stored, so the field and the store differ, and comparing against the field
+	 * would put the stored value back over what was typed and hide the reason.
 	 *
 	 * A seed that MOVES an affix drops the previous attempt's feedback, exactly as
 	 * typing does (`setUploadAffix`): the "uploaded to" note and the armed replace
@@ -1358,10 +1361,12 @@
 	 */
 	let uploadSeedDeferred = false;
 	let uploadSeedDeferredAt = 0;
+	let seededPrefix = '';
+	let seededPostfix = '';
 	function seedUploadAffixes() {
 		const prefix = storedAffix(UPLOAD_PREFIX_KEY, UPLOAD_PREFIX_DEFAULT_KEY);
 		const postfix = storedAffix(UPLOAD_POSTFIX_KEY, UPLOAD_POSTFIX_DEFAULT_KEY);
-		if (prefix === uploadPrefix && postfix === uploadPostfix) {
+		if (prefix === seededPrefix && postfix === seededPostfix) {
 			uploadSeedDeferred = false;
 			return;
 		}
@@ -1376,8 +1381,8 @@
 		}
 		const arrived = uploadSeedDeferred && uploadFeedbackSeq !== uploadSeedDeferredAt;
 		uploadSeedDeferred = false;
-		uploadPrefix = prefix;
-		uploadPostfix = postfix;
+		uploadPrefix = seededPrefix = prefix;
+		uploadPostfix = seededPostfix = postfix;
 		// Whatever arrived while this seed waited is kept, armed confirm included - see
 		// the note above for why the `exists` shape is the case that decides this.
 		if (!arrived) clearUploadFeedback();
@@ -1571,7 +1576,11 @@
 		// The literal string, EMPTY INCLUDED - see `storedAffix`. Deleting the key on an
 		// empty field would read back as "this project never set one", so the global
 		// default would re-seed it on the next load and undo the clearing.
-		if (isStorableAffix(v, uploadNow)) setUi(which === 'prefix' ? UPLOAD_PREFIX_KEY : UPLOAD_POSTFIX_KEY, v);
+		if (isStorableAffix(v, uploadNow)) {
+			setUi(which === 'prefix' ? UPLOAD_PREFIX_KEY : UPLOAD_POSTFIX_KEY, v);
+			if (which === 'prefix') seededPrefix = v;
+			else seededPostfix = v;
+		}
 		clearUploadFeedback();
 	}
 
