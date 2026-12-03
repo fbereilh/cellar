@@ -70,6 +70,11 @@ export async function setUiNow(key: string, value: unknown): Promise<void> {
 	await store.setNow(key, value);
 }
 
+/** Take the server's values for `keys` (see `ClientStore.applyRemote`). Returns whether any changed. */
+export function applyRemoteUi(keys: readonly string[], values: Record<string, unknown>, replace = false): boolean {
+	return store.applyRemote(keys, values, replace);
+}
+
 /**
  * The server store is the cross-launch source of truth, so a value that only
  * exists in a returning same-port user's `localStorage` is seeded into it once.

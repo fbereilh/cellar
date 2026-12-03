@@ -25,6 +25,7 @@
  */
 
 import { browser } from '$app/environment';
+import { originId } from '$lib/events-client';
 
 const FLUSH_DEBOUNCE_MS = 300;
 
@@ -44,6 +45,18 @@ export interface ClientStore {
 	set(key: string, value: unknown): void;
 	/** Like `set`, but PUTs immediately and resolves once the write is acknowledged. */
 	setNow(key: string, value: unknown): Promise<void>;
+	/**
+	 * Take the server's values for `keys` after another window, a settings.json
+	 * save, or an outside edit changed them. A key absent from `values` is
+	 * deleted. Sends nothing. Returns whether any value changed.
+	 *
+	 * A key with a local write still waiting to be sent keeps the local value,
+	 * which is newer than another window's write. With `replace`, the server
+	 * value wins and the waiting write is dropped: a settings.json save is an
+	 * explicit replacement, and the waiting write would otherwise land after it
+	 * and undo it.
+	 */
+	applyRemote(keys: readonly string[], values: Record<string, unknown>, replace?: boolean): boolean;
 }
 
 /** A store synchronised with the server map behind `endpoint`. */
@@ -70,7 +83,7 @@ export function createClientStore(endpoint: string): ClientStore {
 		try {
 			fetch(endpoint, {
 				method: 'PUT',
-				headers: { 'content-type': 'application/json' },
+				headers: { 'content-type': 'application/json', 'x-cellar-origin': originId },
 				body: JSON.stringify(body),
 				keepalive
 			}).catch(() => {});
@@ -104,6 +117,22 @@ export function createClientStore(endpoint: string): ClientStore {
 			pending[key] = value;
 			scheduleFlush();
 		},
+		applyRemote(keys, values, replace = false) {
+			let changed = false;
+			for (const key of keys) {
+				if (Object.prototype.hasOwnProperty.call(pending, key)) {
+					if (!replace) continue;
+					delete pending[key];
+				}
+				const has = Object.prototype.hasOwnProperty.call(values, key);
+				const had = Object.prototype.hasOwnProperty.call(cache, key);
+				if (has === had && (!has || cache[key] === values[key])) continue;
+				if (has) cache[key] = values[key];
+				else delete cache[key];
+				changed = true;
+			}
+			return changed;
+		},
 		async setNow(key, value) {
 			if (value === null) delete cache[key];
 			else cache[key] = value;
@@ -112,7 +141,7 @@ export function createClientStore(endpoint: string): ClientStore {
 			try {
 				await fetch(endpoint, {
 					method: 'PUT',
-					headers: { 'content-type': 'application/json' },
+					headers: { 'content-type': 'application/json', 'x-cellar-origin': originId },
 					body: JSON.stringify({ [key]: value })
 				});
 			} catch {

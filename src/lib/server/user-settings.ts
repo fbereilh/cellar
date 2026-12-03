@@ -60,12 +60,12 @@ export { UPLOAD_PREFIX_DEFAULT_KEY, UPLOAD_POSTFIX_DEFAULT_KEY } from '$lib/uplo
  * captured once - a test sets it per run, and a cached path would answer for the
  * previous one. It is a plain path read, so the cost is nil.
  */
-function storePath(): string {
+export function userSettingsPath(): string {
 	const override = process.env.CELLAR_USER_SETTINGS;
 	return override && override.trim() ? override : join(homedir(), '.cellar', 'settings.json');
 }
 
-const store = createJsonStore(storePath);
+const store = createJsonStore(userSettingsPath);
 
 /** The whole setting map (a copy, so callers can't mutate the cache). */
 export function getUserSettings(): UserSettings {
@@ -78,6 +78,11 @@ export function getUserSettings(): UserSettings {
  */
 export function setUserSettings(patch: UserSettings | null | undefined): UserSettings {
 	return store.set(patch);
+}
+
+/** Merge `patch` and write it now. Throws, changing nothing, when the write fails. */
+export function commitUserSettings(patch: UserSettings): UserSettings {
+	return store.commit(patch);
 }
 
 /** Drop the in-memory copy, so the next read comes from disk. Tests only. */

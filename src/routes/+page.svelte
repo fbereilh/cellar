@@ -5,6 +5,7 @@
 	import Sidebar from '$lib/Sidebar.svelte';
 	import LiveNotebook from '$lib/LiveNotebook.svelte';
 	import FileTab from '$lib/FileTab.svelte';
+	import SettingsJsonTab from '$lib/SettingsJsonTab.svelte';
 	import ImageTab from '$lib/ImageTab.svelte';
 	import { isImagePath } from '$lib/imagePath';
 	import Settings from '$lib/Settings.svelte';
@@ -19,6 +20,8 @@
 	import { hydrateUiState, getUi, setUi } from '$lib/uiState';
 	import { hydrateUserSettings } from '$lib/userSettings';
 	import { resolveVirtualize, VIRTUALIZE_PREF_KEY } from '$lib/virtualizePref';
+	import { SHOW_CODE_ROOT_KEY, THEME_KEY, type SettingsScope } from '$lib/settingsJson';
+	import { onRemoteSettingsChange, startSettingsSync } from '$lib/settingsSync';
 	import { relativeTimeLong } from '$lib/relativeTime';
 	import { toWorkspaceRel } from '$lib/workspacePath';
 	import { createNoticeChannel } from '$lib/notice.svelte';
@@ -53,8 +56,11 @@
 	import { reorderTabs as reorderTabList } from '$lib/tabReorder';
 	import { tabDomId, tabPanelDomId } from '$lib/tabIds';
 
-	/** Kind of an open tab: the canonical notebook, an opened `.ipynb`/`.py`, a rendered image, or a text file. */
-	type TabKind = 'notebook' | 'ipynb' | 'image' | 'file';
+	/**
+	 * Kind of an open tab: the canonical notebook, an opened `.ipynb`/`.py`, a
+	 * rendered image, a text file, or a settings.json (`SettingsJsonTab`).
+	 */
+	type TabKind = 'notebook' | 'ipynb' | 'image' | 'file' | 'settings';
 	/** An open tab in the shell. Structurally a superset of what Navbar renders. */
 	interface Tab {
 		id: string;
@@ -64,6 +70,8 @@
 		closable: boolean;
 		dirty: boolean;
 		preview: boolean;
+		/** Muted text after the title, telling two same-named tabs apart (VS Code's description). */
+		detail?: string;
 		/**
 		 * The order this tab was OPENED in, which is what the hidden panes below are
 		 * rendered in - deliberately not the strip order, which the user reorders by
@@ -450,7 +458,6 @@
 	// that is actually SET - a notebook with a declared root (or one declared
 	// earlier this session) always shows the bar; that rule lives with the bar, in
 	// `Notebook.svelte`'s `showRootBar`.
-	const SHOW_CODE_ROOT_KEY = 'cellar-show-code-root';
 	let showCodeRoot = $state(getUi<unknown>(SHOW_CODE_ROOT_KEY, false) === true);
 	function toggleShowCodeRoot() {
 		showCodeRoot = !showCodeRoot;
@@ -504,11 +511,15 @@
 	const paneOrder = (kind: TabKind) =>
 		tabs.filter((t) => t.kind === kind).sort((a, b) => a.seq - b.seq);
 	const fileTabs = $derived(paneOrder('file'));
+	const settingsTabs = $derived(paneOrder('settings'));
 	const imageTabs = $derived(paneOrder('image'));
 	const ipynbTabs = $derived(paneOrder('ipynb'));
 	const notebookOpen = $derived(tabs.some((t) => t.kind === 'notebook'));
 	const activeTab = $derived(tabs.find((t) => t.id === activeTabId) ?? null);
-	const activeFilePath = $derived(activeTab && activeTab.kind !== 'notebook' ? activeTab.path : null);
+	// A settings tab's path names no workspace file, so it is never a file path.
+	const activeFilePath = $derived(
+		activeTab && activeTab.kind !== 'notebook' && activeTab.kind !== 'settings' ? activeTab.path : null
+	);
 	// Whether the ACTIVE tab is itself a live notebook (canonical or an opened
 	// `.ipynb`). Distinct from `activeNotebookPath`, which falls back to the default
 	// notebook whenever ANY notebook tab is open - even while a plain file tab holds
@@ -740,10 +751,14 @@
 	let tabSeq = 0; // monotonic open counter; stamps `Tab.seq` so pane order never moves
 	function makeTab(path: string, preview: boolean, kind?: TabKind): Tab {
 		const seq = tabSeq++;
+		const scope = settingsScopeOf(path);
+		if (scope) {
+			return { id: path, kind: 'settings', title: 'settings.json', detail: scope === 'user' ? 'User' : 'Project', path, closable: true, dirty: false, preview: false, seq };
+		}
 		if (path === canonicalNotebookRel) {
 			return { id: 'notebook', kind: 'notebook', title: notebookName, path, closable: true, dirty: false, preview, seq };
 		}
-		return { id: 'file:' + path, kind: kind ?? baseKindFor(path), title: path.split('/').pop() ?? path, path, closable: true, dirty: false, preview, seq };
+		return { id: 'file:' + path, kind: kind && kind !== 'settings' ? kind : baseKindFor(path), title: path.split('/').pop() ?? path, path, closable: true, dirty: false, preview, seq };
 	}
 
 	/**
@@ -762,7 +777,7 @@
 		// below does not fire - but the click is still a request to see the file,
 		// and the person may have collapsed its folder since.
 		if (id === activeTabId) {
-			const path = activeTab?.path;
+			const path = activeTabPath;
 			if (path) requestReveal(path);
 		}
 		activeTabId = id;
@@ -783,7 +798,8 @@
 	// A string, so the effect below re-runs only when the PATH changes - not on
 	// every `tabs` rewrite (a dirty flag, a reorder), which re-derives `activeTab`
 	// as a new object and would re-open folders the person just collapsed.
-	const activeTabPath = $derived(activeTab?.path ?? null);
+	// Null for a settings tab: its path names no file in the tree.
+	const activeTabPath = $derived(activeTab && activeTab.kind !== 'settings' ? activeTab.path : null);
 	$effect(() => {
 		const path = activeTabPath;
 		if (path) untrack(() => requestReveal(path));
@@ -1032,7 +1048,9 @@
 	}
 	function handleFsChange(change: FsChange) {
 		if (change.type === 'delete') {
-			const gone = tabs.filter((t) => t.path === change.path || t.path.startsWith(change.path + '/'));
+			const gone = tabs.filter(
+				(t) => t.kind !== 'settings' && (t.path === change.path || t.path.startsWith(change.path + '/'))
+			);
 			for (const t of gone) closeTab(t.id);
 			return;
 		}
@@ -1041,6 +1059,7 @@
 			if (from == null) return;
 			let nextActive = activeTabId;
 			tabs = tabs.map((t) => {
+				if (t.kind === 'settings') return t;
 				const np = remapRel(t.path, from, change.path);
 				if (np == null) return t;
 				// Preserve the tab's kind across a rename (a `.py` notebook stays a
@@ -1054,6 +1073,26 @@
 			});
 			activeTabId = nextActive;
 		}
+	}
+
+	// ---- Settings as JSON -------------------------------------------------------
+	// VS Code's "Open Settings (JSON)": one tab per scope, opened from the Settings
+	// modal or the command palette. The tab id IS its path, and that path names no
+	// file, so the tree, reveal and rename paths above skip it by kind.
+	const SETTINGS_TAB_PATHS: Record<SettingsScope, string> = { user: 'settings:user', project: 'settings:project' };
+	function settingsScopeOf(path: string): SettingsScope | null {
+		if (path === SETTINGS_TAB_PATHS.user) return 'user';
+		if (path === SETTINGS_TAB_PATHS.project) return 'project';
+		return null;
+	}
+	function openSettingsJson(scope: SettingsScope) {
+		settingsOpen = false;
+		const path = SETTINGS_TAB_PATHS[scope];
+		if (!tabs.some((t) => t.id === path)) tabs = [...tabs, makeTab(path, false, 'settings')];
+		activeTabId = path;
+	}
+	function onSettingsDirty(path: string, dirty: boolean) {
+		tabs = tabs.map((t) => (t.id === path ? { ...t, dirty } : t));
 	}
 
 	function onFileDirty(path: string, dirty: boolean) {
@@ -1720,7 +1759,9 @@
 	// palette's font weights and styles). It is read back off `color-scheme`
 	// rather than derived from the theme's name, so a new theme needs no change
 	// here.
-	function applyTheme(t: string) {
+	// `persist: false` is for a theme that came FROM the store (a settings.json
+	// save, another window): writing it back would re-add a key just deleted.
+	function applyTheme(t: string, persist = true) {
 		// `nord` was the light theme before the color-theory pass; map any persisted
 		// value forward so a returning user lands on the new `cellar-light`.
 		if (t === 'nord') t = 'cellar-light';
@@ -1730,11 +1771,25 @@
 			root.dataset.theme = t;
 			root.dataset.colorScheme = getComputedStyle(root).colorScheme === 'light' ? 'light' : 'dark';
 		}
-		setUi('cellar-theme', t);
+		if (persist) setUi(THEME_KEY, t);
 	}
 
+	// A settings.json save, another window, or an outside edit changed this
+	// project's settings. Re-read the ones the shell seeded at init, with the same
+	// defaults init uses. The Settings modal re-reads its own fields.
 	onMount(() => {
-		const saved = getUi('cellar-theme', null);
+		startSettingsSync();
+		return onRemoteSettingsChange((scope) => {
+			if (scope !== 'project') return;
+			const t = getUi<unknown>(THEME_KEY, null);
+			applyTheme(typeof t === 'string' && t ? t : 'dim', false);
+			if (!virtualizeForced) virtualizeCells = resolveVirtualize(null, getUi<unknown>(VIRTUALIZE_PREF_KEY, undefined)).enabled;
+			showCodeRoot = getUi<unknown>(SHOW_CODE_ROOT_KEY, false) === true;
+		});
+	});
+
+	onMount(() => {
+		const saved = getUi(THEME_KEY, null);
 		applyTheme(saved || document.documentElement.dataset.theme || 'dim');
 		// Restore per-workspace tab session + sidebar width.
 		restoreTabs();
@@ -1886,6 +1941,7 @@
 				toggleTheme,
 				toggleSidebar: () => (sidebarOpen = !sidebarOpen),
 				openSettings: () => (settingsOpen = true),
+				openSettingsJson,
 				// The command palette acts on the ACTIVE notebook's kernel (empty path →
 				// the server resolves to the active notebook).
 				interruptKernel: () => interruptKernel(activeNotebookPath ?? ''),
@@ -1920,7 +1976,7 @@
 			// opaque-origin isolation, and the one case no parent handler can serve.
 			if (bindsFor('save-notebook').includes(chord)) {
 				if (document.querySelector('.modal-open')) return;
-				const fileApi = activeFilePath ? fileTabApis.get(activeFilePath) : null;
+				const fileApi = activeTab && !activeTabIsNotebook ? fileTabApis.get(activeTab.path) : null;
 				if (!activeTabIsNotebook && !fileApi) return; // image tab / nothing open
 				e.preventDefault();
 				e.stopPropagation();
@@ -2223,6 +2279,26 @@
 				</div>
 			{/each}
 
+			{#each settingsTabs as tab (tab.id)}
+				{@const scope = settingsScopeOf(tab.path)}
+				{#if scope}
+					<div
+						class="h-full {activeTabId === tab.id ? '' : 'hidden'}"
+						role="tabpanel"
+						id={tabPanelDomId(tab.id)}
+						aria-labelledby={tabDomId(tab.id)}
+					>
+						<SettingsJsonTab
+							{scope}
+							tabPath={tab.path}
+							onDirty={onSettingsDirty}
+							onRegisterApi={registerFileTabApi}
+							onOpenSettingsUi={() => (settingsOpen = true)}
+						/>
+					</div>
+				{/if}
+			{/each}
+
 			{#each imageTabs as tab (tab.id)}
 				<div
 					class="h-full {activeTabId === tab.id ? '' : 'hidden'}"
@@ -2399,7 +2475,8 @@
 	{virtualizeForced}
 	{showCodeRoot}
 	onClose={() => (settingsOpen = false)}
-	onSetTheme={applyTheme}
+	onSetTheme={(t) => applyTheme(t)}
+	onOpenJson={openSettingsJson}
 	onToggleVirtualizeCells={toggleVirtualizeCells}
 	onToggleShowCodeRoot={toggleShowCodeRoot}
 	onVenvRebound={() => {

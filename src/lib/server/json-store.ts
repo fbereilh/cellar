@@ -50,6 +50,13 @@ export interface JsonStore {
 	 * Returns the updated map. Disk write is debounced.
 	 */
 	set(patch: JsonStoreData | null | undefined): JsonStoreData;
+	/**
+	 * Merge `patch` like `set`, but write the file NOW and change the cache only
+	 * once the write has landed. Throws when the write fails, leaving the store
+	 * exactly as it was. The settings JSON save uses it, because that save must
+	 * report a write it did not make as a failure, not as a success.
+	 */
+	commit(patch: JsonStoreData): JsonStoreData;
 	/** Flush any pending write synchronously. */
 	flush(): void;
 	/** Flush, then drop the in-memory copy so the next read comes from disk. Tests only. */
@@ -222,6 +229,27 @@ export function createJsonStore(storePath: () => string): JsonStore {
 			}
 			scheduleWrite();
 			return { ...store };
+		},
+		commit(patch) {
+			// Merged into a COPY, so a failed write leaves the cache untouched. A
+			// pending debounced change is part of the base and lands with this write.
+			const next = { ...ensureLoaded() };
+			for (const [key, value] of Object.entries(patch)) {
+				if (value === null) delete next[key];
+				else next[key] = value;
+			}
+			const p = storePath();
+			const payload = JSON.stringify(next, null, 2) + '\n';
+			writeFileAtomic(p, payload);
+			if (writeTimer) {
+				clearTimeout(writeTimer);
+				writeTimer = null;
+			}
+			cache = next;
+			dirty = false;
+			const stamp = fileStamp(p);
+			loadedStamp = stamp && stamp.size === BigInt(Buffer.byteLength(payload)) ? stamp : null;
+			return { ...next };
 		},
 		flush,
 		reset() {

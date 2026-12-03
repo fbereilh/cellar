@@ -28,6 +28,9 @@
 	import { insertTokenIntoField, tokenField } from '$lib/uploadTokenField';
 	import { getUi, setUiNow } from '$lib/uiState';
 	import { WORKTREE_AGENT_CONFIG_KEY } from '$lib/notebookRoot';
+	import { onRemoteSettingsChange } from '$lib/settingsSync';
+	import type { SettingsScope } from '$lib/settingsJson';
+	import { onMount } from 'svelte';
 
 	interface Props {
 		open: boolean;
@@ -62,6 +65,8 @@
 		onToggleVirtualizeCells?: () => void;
 		onToggleShowCodeRoot?: () => void;
 		onVenvRebound?: () => void;
+		/** Open the settings of `scope` as JSON in an editor tab. */
+		onOpenJson?: (scope: SettingsScope) => void;
 	}
 	let {
 		open,
@@ -74,6 +79,7 @@
 		onToggleVirtualizeCells,
 		onToggleShowCodeRoot,
 		onVenvRebound,
+		onOpenJson,
 		activeNotebookPath = null
 	}: Props = $props();
 
@@ -466,6 +472,34 @@
 		void setUserSettingNow(CUSTOM_INSTRUCTIONS_MERGED_KEY, customMerged ? true : null);
 	}
 
+	// ---- Changes made in settings.json ----------------------------------------
+	// The fields above seed from the stores once, so a settings.json save (or
+	// another window, or an outside edit) re-reads them here, through the same
+	// guarded reads. Only REMOTE changes arrive here, never this pane's own
+	// writes, so a field is never re-seeded under the person typing in it.
+	// Theme, windowed rendering and the code root bar are the shell's state and
+	// come in through their props.
+	onMount(() =>
+		onRemoteSettingsChange((scope) => {
+			if (scope === 'project') {
+				worktreeAgentConfig = getUi<boolean>(WORKTREE_AGENT_CONFIG_KEY, true);
+				return;
+			}
+			treeAutoReveal = getUserSettingDefaultOn(TREE_AUTO_REVEAL_KEY);
+			uploadPrefixDefault = getUserSettingText(UPLOAD_PREFIX_DEFAULT_KEY);
+			uploadPostfixDefault = getUserSettingText(UPLOAD_POSTFIX_DEFAULT_KEY);
+			chatModel = normalizeChatModel(getUserSettingText(CHAT_MODEL_KEY));
+			chatWebSearch = getUserSettingFlag(CHAT_WEB_SEARCH_KEY);
+			chatWorkspaceReads = getUserSettingFlag(CHAT_WORKSPACE_READS_KEY);
+			chatOtherNotebooks = getUserSettingFlag(CHAT_OTHER_NOTEBOOKS_KEY);
+			chatLearningMode = getUserSettingFlag(CHAT_LEARNING_MODE_KEY);
+			customChat = getUserSettingText(CUSTOM_INSTRUCTIONS_CHAT_KEY);
+			customMcp = getUserSettingText(CUSTOM_INSTRUCTIONS_MCP_KEY);
+			customShared = getUserSettingText(CUSTOM_INSTRUCTIONS_SHARED_KEY);
+			customMerged = customInstructionsMerged(getUserSettingFlag(CUSTOM_INSTRUCTIONS_MERGED_KEY));
+		})
+	);
+
 	// ---- Keyboard shortcuts --------------------------------------------------
 	// Rendered straight from the registry, so this list can never drift from what
 	// the notebook actually listens for.
@@ -624,9 +658,29 @@
 		<div class="modal-box max-w-xl">
 			<div class="mb-4 flex items-center justify-between">
 				<h3 class="text-lg font-semibold">Settings</h3>
-				<button class="btn btn-ghost btn-sm btn-square" onclick={onClose} aria-label="Close settings" data-testid="settings-close">
-					<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
-				</button>
+				<div class="flex items-center gap-1">
+					{#if onOpenJson}
+						<!-- VS Code's "Open Settings (JSON)", one per file. The modal shows both
+						     scopes, so both files are offered. -->
+						<span class="mr-0.5 text-xs text-base-content/50">Edit as JSON:</span>
+						<button
+							class="btn btn-ghost btn-xs"
+							onclick={() => onOpenJson('user')}
+							title="Settings that apply to every project, in ~/.cellar/settings.json"
+							data-testid="settings-open-json-user">User</button
+						>
+						<button
+							class="btn btn-ghost btn-xs"
+							onclick={() => onOpenJson('project')}
+							title="Settings that apply to this project only, in .cellar/ui-state.json"
+							data-testid="settings-open-json-project">Project</button
+						>
+						<div class="mx-1 h-4 w-px bg-base-300" aria-hidden="true"></div>
+					{/if}
+					<button class="btn btn-ghost btn-sm btn-square" onclick={onClose} aria-label="Close settings" data-testid="settings-close">
+						<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+					</button>
+				</div>
 			</div>
 
 			<div class="space-y-5">

@@ -12,6 +12,8 @@
 	interface Tab {
 		id: string;
 		title: string;
+		/** Muted text after the title, such as a settings.json tab's "User" or "Project". */
+		detail?: string;
 		preview?: boolean;
 		dirty?: boolean;
 		closable?: boolean;
@@ -663,7 +665,7 @@
 				id={tabDomId(tab.id)}
 				aria-controls={tabPanelDomId(tab.id)}
 				aria-selected={tab.id === activeTabId}
-				aria-label="{tab.title}, tab {i + 1} of {tabs.length}"
+				aria-label="{tab.title}{tab.detail ? ` (${tab.detail})` : ''}, tab {i + 1} of {tabs.length}"
 				onfocusin={() => (focusedTabId = tab.id)}
 				onpointerdown={(e) => onTabPointerDown(e, tab.id)}
 				onkeydown={(e) => onTabKeydown(e, tab.id, i)}
@@ -705,6 +707,9 @@
 					</span>
 				{/if}
 				<span class="truncate py-2 {tab.preview ? 'italic' : ''}">{tab.title}</span>
+				{#if tab.detail}
+					<span class="shrink-0 text-xs text-base-content/45" data-testid="tab-detail">{tab.detail}</span>
+				{/if}
 				{#if tab.dirty}
 					<span class="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" title="Unsaved changes" data-testid="tab-dirty"></span>
 				{/if}
