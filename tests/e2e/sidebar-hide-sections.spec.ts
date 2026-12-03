@@ -112,6 +112,19 @@ test('a hidden section stays hidden across a reload, loads nothing, and returns 
 	await expect.poll(() => sectionKeys(page)).toEqual(before);
 	await expect(page.getByTestId('sidebar-hidden-count')).toHaveCount(0);
 	await expect.poll(savedHidden).toEqual([]);
+
+	// Shown again, Files refreshes as before: a window focus re-reads git status...
+	const gitLoad = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/fs/git');
+	await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+	await gitLoad;
+
+	// ...and a file made from the header's New File button lands in the tree.
+	await page.getByTestId('files-new-file').click();
+	const field = page.getByTestId('tree-entry-field');
+	await expect(field).toBeVisible();
+	await field.fill('after-show.txt');
+	await field.press('Enter');
+	await expect(page.getByTestId('tree-file').filter({ hasText: 'after-show.txt' })).toBeVisible();
 });
 
 test('with every section hidden, the Sections button is still the way back', async ({ page }) => {

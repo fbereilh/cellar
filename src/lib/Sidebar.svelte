@@ -2256,7 +2256,7 @@
 		{/each}
 		{#if allHidden}
 			<p class="px-4 py-6 text-center text-[11px] leading-relaxed text-base-content/45" data-testid="sidebar-all-hidden">
-				Every section is hidden. Choose the ones to show from Sections below.
+				No sections to show. Choose the ones to show from Sections below.
 			</p>
 		{/if}
 	</div>
