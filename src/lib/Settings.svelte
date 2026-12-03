@@ -140,6 +140,8 @@
 	// set per project. What is stored is the raw pattern, tokens unexpanded.
 	let uploadPrefixDefault = $state('');
 	let uploadPostfixDefault = $state('');
+	let seededPrefixDefault = '';
+	let seededPostfixDefault = '';
 	let defaultsHydrated = false;
 	$effect(() => {
 		// Seeded when the modal first opens rather than at construction: `Settings` is
@@ -151,8 +153,8 @@
 		// Read as TEXT through the shared guard, exactly as the Databricks panel's
 		// `storedAffix` does: the store is untyped JSON, so a non-string here would
 		// reach `expandDateTokens` and throw out of a render-time `$derived`.
-		uploadPrefixDefault = getUserSettingText(UPLOAD_PREFIX_DEFAULT_KEY);
-		uploadPostfixDefault = getUserSettingText(UPLOAD_POSTFIX_DEFAULT_KEY);
+		uploadPrefixDefault = seededPrefixDefault = getUserSettingText(UPLOAD_PREFIX_DEFAULT_KEY);
+		uploadPostfixDefault = seededPostfixDefault = getUserSettingText(UPLOAD_POSTFIX_DEFAULT_KEY);
 	});
 
 	/**
@@ -197,11 +199,15 @@
 		//
 		// The consequence is deliberate: a previously VALID stored default is left
 		// untouched while the field holds invalid text, so a RELOAD shows the last good
-		// value. Within the session the field keeps the invalid text - this component is
-		// mounted for the life of the shell and seeds once, so closing and reopening the
-		// modal re-reads nothing. Do NOT "fix" that by deleting the stored default - that
-		// would discard a working setting over a half-typed character.
+		// value. Within the session the field keeps the invalid text: closing and
+		// reopening the modal re-reads nothing, and a remote change replaces a field only
+		// when its OWN stored default moved (`seededPrefixDefault`/`seededPostfixDefault`
+		// hold what the field last took from or wrote to the store). Do NOT "fix" that by
+		// deleting the stored default - that would discard a working setting over a
+		// half-typed character.
 		if (!isStorableAffix(v, defaultsNow)) return;
+		if (which === 'prefix') seededPrefixDefault = v;
+		else seededPostfixDefault = v;
 		// An empty default is NO default, so the key is deleted rather than stored as
 		// `''`. That is the opposite of the per-project field - deliberately: there,
 		// empty is a real answer ("no prefix on this project") that has to outrank this
@@ -486,8 +492,10 @@
 				return;
 			}
 			treeAutoReveal = getUserSettingDefaultOn(TREE_AUTO_REVEAL_KEY);
-			uploadPrefixDefault = getUserSettingText(UPLOAD_PREFIX_DEFAULT_KEY);
-			uploadPostfixDefault = getUserSettingText(UPLOAD_POSTFIX_DEFAULT_KEY);
+			const prefixDefault = getUserSettingText(UPLOAD_PREFIX_DEFAULT_KEY);
+			const postfixDefault = getUserSettingText(UPLOAD_POSTFIX_DEFAULT_KEY);
+			if (prefixDefault !== seededPrefixDefault) uploadPrefixDefault = seededPrefixDefault = prefixDefault;
+			if (postfixDefault !== seededPostfixDefault) uploadPostfixDefault = seededPostfixDefault = postfixDefault;
 			chatModel = normalizeChatModel(getUserSettingText(CHAT_MODEL_KEY));
 			chatWebSearch = getUserSettingFlag(CHAT_WEB_SEARCH_KEY);
 			chatWorkspaceReads = getUserSettingFlag(CHAT_WORKSPACE_READS_KEY);

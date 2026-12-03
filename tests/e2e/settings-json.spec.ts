@@ -7,7 +7,7 @@ import { runtimeAvailable, bootCellar, killCellar, removeWorkspace } from './har
 import { CHAT_MODEL_KEY, CHAT_WEB_SEARCH_KEY } from '../../src/lib/chatCell';
 import { THEME_KEY } from '../../src/lib/settingsJson';
 import { TREE_AUTO_REVEAL_KEY } from '../../src/lib/treeExpansion';
-import { UPLOAD_POSTFIX_KEY, UPLOAD_PREFIX_KEY } from '../../src/lib/uploadDefaults';
+import { UPLOAD_POSTFIX_KEY, UPLOAD_PREFIX_DEFAULT_KEY, UPLOAD_PREFIX_KEY } from '../../src/lib/uploadDefaults';
 
 /**
  * Settings as JSON: VS Code's "Open Settings (JSON)". One tab per scope shows
@@ -208,6 +208,33 @@ test('the project settings.json stores this project\'s upload affixes, "" includ
 	await page.keyboard.press('ControlOrMeta+s');
 	await expect.poll(() => uiState()[UPLOAD_PREFIX_KEY]).toBe('');
 	expect(uiState()[UPLOAD_POSTFIX_KEY]).toBe('');
+});
+
+test('a refused default affix in the Settings modal survives a save of another user setting', async ({ page }) => {
+	const seed = await page.request.put(`${baseURL}/api/user-settings`, { data: { [UPLOAD_PREFIX_DEFAULT_KEY]: 'team_' } });
+	expect(seed.ok()).toBe(true);
+	await page.goto(baseURL);
+	await openSettings(page);
+	const field = page.getByTestId('settings-upload-prefix');
+	await expect(field).toHaveValue('team_');
+	await field.fill('team/');
+	const reason = page.getByTestId('settings-upload-error');
+	await expect(reason).toBeVisible();
+
+	const doc = await page.request.get(`${baseURL}/api/settings-json?scope=user`);
+	const values = JSON.parse(((await doc.json()) as { document: string }).document) as Record<string, unknown>;
+	expect(values[UPLOAD_PREFIX_DEFAULT_KEY]).toBe('team_');
+	const next = values[CHAT_MODEL_KEY] === 'haiku' ? 'opus' : 'haiku';
+	const save = await page.request.put(`${baseURL}/api/settings-json`, {
+		data: { scope: 'user', content: JSON.stringify({ ...values, [CHAT_MODEL_KEY]: next }) }
+	});
+	expect(save.status()).toBe(200);
+	await expect(page.getByTestId('settings-chat-model')).toHaveValue(next);
+	await expect(field).toHaveValue('team/');
+	await expect(reason).toBeVisible();
+	expect((await serverSettings(page))[UPLOAD_PREFIX_DEFAULT_KEY]).toBe('team_');
+
+	await page.request.put(`${baseURL}/api/user-settings`, { data: { [UPLOAD_PREFIX_DEFAULT_KEY]: null } });
 });
 
 test('an edit outside Cellar reaches a clean tab, and waits behind a banner on a dirty one', async ({ page }) => {
