@@ -119,6 +119,9 @@
 		if (saving || !view || status !== 'ready') return;
 		saving = true;
 		saveError = '';
+		// A refused save must not sit next to the previous save's "saved".
+		savedFlash = false;
+		clearTimeout(savedTimer);
 		const content = view.state.doc.toString();
 		try {
 			const res = await fetch('/api/settings-json', {
@@ -355,7 +358,7 @@
 			{#if dirty}<span class="text-warning" title="Unsaved changes">●</span>{/if}
 		</span>
 		<div class="flex shrink-0 items-center gap-2">
-			{#if savedFlash}<span class="text-success">saved</span>{/if}
+			{#if savedFlash}<span class="text-success" data-testid="settings-json-saved">saved</span>{/if}
 			{#if saveError}<span class="text-error" title={saveError} data-testid="settings-json-save-error">{saveError}</span>{/if}
 			{#if onOpenSettingsUi}
 				<button class="btn btn-xs btn-ghost" onclick={onOpenSettingsUi} data-testid="settings-json-open-ui">Open Settings</button>

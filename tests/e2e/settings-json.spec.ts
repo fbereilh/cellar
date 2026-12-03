@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { type ChildProcess } from 'node:child_process';
-import { mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runtimeAvailable, bootCellar, killCellar, removeWorkspace } from './harness';
@@ -139,12 +139,19 @@ test('an invalid save is refused with where and why, and writes nothing', async 
 	// hold what the server holds, so the snapshot below is the settled file.
 	const settled = JSON.stringify(await serverSettings(page));
 	await expect.poll(() => JSON.stringify(JSON.parse(readFileSync(userFile(), 'utf8')))).toBe(settled);
+	// Save the buffer as it is first, so the refused save below follows a good one
+	// while its "saved" still shows.
+	await tab(page, 'user').getByTestId('settings-json-save').click();
+	await expect(tab(page, 'user').getByTestId('settings-json-saved')).toBeVisible();
 	const before = readFileSync(userFile(), 'utf8');
 	await replaceText(page, 'user', `{\n  "${CHAT_MODEL_KEY}": "gpt",\n  "${THEME_KEY}": "dim"\n}\n`);
 	await tab(page, 'user').getByTestId('settings-json-save').click();
 
 	const problems = tab(page, 'user').getByTestId('settings-json-problem');
 	await expect(problems).toHaveCount(2);
+	// A refused save never shows the previous save's "saved".
+	// Checked once, not polled: the flash fades on its own after a moment.
+	expect(await tab(page, 'user').getByTestId('settings-json-saved').count()).toBe(0);
 	await expect(problems.nth(0)).toContainText('Ln 2, Col 24');
 	await expect(problems.nth(0)).toContainText(`"${CHAT_MODEL_KEY}" must be one of "haiku", "sonnet", "opus", "fable", not the text "gpt".`);
 	await expect(problems.nth(1)).toContainText('Ln 3, Col 3');
@@ -169,11 +176,16 @@ test('the project settings.json from the palette applies the theme live', async 
 	await expect(tab(page, 'project').getByTestId('settings-json-file')).toHaveText('.cellar/ui-state.json');
 	const light = (await page.locator('html').getAttribute('data-theme')) === 'cellar-light';
 	const next = light ? 'dim' : 'cellar-light';
+	// The tab session is written on a debounce. Wait for it, so the save below
+	// has layout state to keep.
+	const uiFile = join(workspace, '.cellar', 'ui-state.json');
+	const uiState = () => (existsSync(uiFile) ? JSON.parse(readFileSync(uiFile, 'utf8')) : {});
+	await expect.poll(() => Object.keys(uiState()).some((k) => k.startsWith('cellar-tabs:'))).toBe(true);
 	await replaceText(page, 'project', `{\n  "${THEME_KEY}": "${next}"\n}\n`);
 	await page.keyboard.press('ControlOrMeta+s');
 	await expect(page.locator('html')).toHaveAttribute('data-theme', next);
 	// Layout state in the same file survives the save.
-	const ui = JSON.parse(readFileSync(join(workspace, '.cellar', 'ui-state.json'), 'utf8'));
+	const ui = uiState();
 	expect(ui[THEME_KEY]).toBe(next);
 	expect(Object.keys(ui).some((k) => k.startsWith('cellar-tabs:'))).toBe(true);
 });
