@@ -220,6 +220,18 @@ describe('validateSettingsJson: refused documents', () => {
 		expect(e.message).toContain('a Databricks file name cannot hold');
 	});
 
+	it('refuses a separator in the user default and the project affix alike', () => {
+		for (const [scope, key] of [
+			['user', UPLOAD_PREFIX_DEFAULT_KEY],
+			['project', UPLOAD_PREFIX_KEY]
+		] as const) {
+			for (const bad of ['team/', 'a\\b', 'x\u0007']) {
+				const [e] = errorsOf(validateSettingsJson(scope, JSON.stringify({ [key]: bad })));
+				expect(e.message).toContain('a Databricks file name cannot hold');
+			}
+		}
+	});
+
 	it('refuses a project upload affix with a separator', () => {
 		const [e] = errorsOf(validateSettingsJson('project', JSON.stringify({ [UPLOAD_POSTFIX_KEY]: '_a\\b' })));
 		expect(e.message).toContain('a Databricks file name cannot hold');

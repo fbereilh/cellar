@@ -889,6 +889,8 @@ test.describe('upload name affixes', () => {
 		await openNotebook(page);
 		await openDatabricksSection(page);
 
+		await page.getByTestId('databricks-upload-prefix').fill('team_');
+		await expect.poll(() => storedAffixes(page)).toEqual({ prefix: 'team_', postfix: undefined });
 		await page.getByTestId('databricks-upload-prefix').fill('../../Shared/');
 
 		// Refused, not quietly repaired: a sanitized name is one the preview promised and
@@ -908,6 +910,17 @@ test.describe('upload name affixes', () => {
 			await expect(page.getByTestId(field)).toHaveAttribute('aria-invalid', 'true');
 			await expect(page.getByTestId(field)).toHaveAttribute('aria-describedby', errorId!);
 		}
+
+		// The refused affix is never stored, so the last good one stays, and the project
+		// settings.json, which holds it, still saves.
+		const doc = await page.request.get(`${baseURL}/api/settings-json?scope=project`);
+		const { document } = (await doc.json()) as { document: string };
+		expect(JSON.parse(document)[PREFIX_KEY]).toBe('team_');
+		const save = await page.request.put(`${baseURL}/api/settings-json`, {
+			data: { scope: 'project', content: document }
+		});
+		expect(save.status()).toBe(200);
+		expect((await storedAffixes(page)).prefix).toBe('team_');
 
 		// And it recovers the moment the separator goes - the link goes with the reason.
 		await page.getByTestId('databricks-upload-prefix').fill('shared_');

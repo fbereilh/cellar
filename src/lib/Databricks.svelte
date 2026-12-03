@@ -49,6 +49,7 @@
 	import {
 		UPLOAD_DATE_TOKENS,
 		expandDateTokens,
+		isStorableAffix,
 		resolveUploadName,
 		unknownAffixTokens,
 		unknownTokenWarning
@@ -1570,7 +1571,7 @@
 		// The literal string, EMPTY INCLUDED - see `storedAffix`. Deleting the key on an
 		// empty field would read back as "this project never set one", so the global
 		// default would re-seed it on the next load and undo the clearing.
-		setUi(which === 'prefix' ? UPLOAD_PREFIX_KEY : UPLOAD_POSTFIX_KEY, v);
+		if (isStorableAffix(v, uploadNow)) setUi(which === 'prefix' ? UPLOAD_PREFIX_KEY : UPLOAD_POSTFIX_KEY, v);
 		clearUploadFeedback();
 	}
 
