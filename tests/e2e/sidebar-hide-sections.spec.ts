@@ -21,7 +21,7 @@ let baseURL = '';
 
 const sections = (page: Page) => page.locator('[data-testid="sidebar-section"]');
 const sectionKeys = (page: Page) =>
-	sections(page).evaluateAll((els) => els.map((e) => e.getAttribute('data-section')));
+	sections(page).evaluateAll((els) => els.map((e) => e.getAttribute('data-section') ?? ''));
 const menu = (page: Page) => page.getByTestId('sidebar-sections-menu');
 const sectionsButton = (page: Page) => page.getByTestId('sidebar-sections-button');
 
