@@ -19,7 +19,13 @@
 	import { subscribeEvents } from '$lib/events-client';
 	import { getUi, setUi, setUiNow } from '$lib/uiState';
 	import { getUserSettingText, onUserSettingsChange } from '$lib/userSettings';
-	import { UPLOAD_PREFIX_DEFAULT_KEY, UPLOAD_POSTFIX_DEFAULT_KEY } from '$lib/uploadDefaults';
+	import { onRemoteSettingsChange } from '$lib/settingsSync';
+	import {
+		UPLOAD_PREFIX_DEFAULT_KEY,
+		UPLOAD_POSTFIX_DEFAULT_KEY,
+		UPLOAD_PREFIX_KEY,
+		UPLOAD_POSTFIX_KEY
+	} from '$lib/uploadDefaults';
 	import { normalizeDatabricksHost } from '$lib/databricksHost';
 	import { SDK_DBUTILS_FOREIGN_WARNING, type SdkDbutilsState } from '$lib/dbutilsShim';
 	import {
@@ -1280,8 +1286,6 @@
 	// The rule (assembly, date tokens, the separator refusal) is NOT here - it is
 	// `$lib/databricksUploadName`, shared with the server, so the name previewed
 	// below and the name the workspace receives cannot drift apart.
-	const DBX_UPLOAD_PREFIX_KEY = 'cellar-databricks-upload-prefix';
-	const DBX_UPLOAD_POSTFIX_KEY = 'cellar-databricks-upload-postfix';
 	let uploadPrefix = $state('');
 	let uploadPostfix = $state('');
 	/**
@@ -1354,8 +1358,8 @@
 	let uploadSeedDeferred = false;
 	let uploadSeedDeferredAt = 0;
 	function seedUploadAffixes() {
-		const prefix = storedAffix(DBX_UPLOAD_PREFIX_KEY, UPLOAD_PREFIX_DEFAULT_KEY);
-		const postfix = storedAffix(DBX_UPLOAD_POSTFIX_KEY, UPLOAD_POSTFIX_DEFAULT_KEY);
+		const prefix = storedAffix(UPLOAD_PREFIX_KEY, UPLOAD_PREFIX_DEFAULT_KEY);
+		const postfix = storedAffix(UPLOAD_POSTFIX_KEY, UPLOAD_POSTFIX_DEFAULT_KEY);
 		if (prefix === uploadPrefix && postfix === uploadPostfix) {
 			uploadSeedDeferred = false;
 			return;
@@ -1386,6 +1390,11 @@
 		// listener down and re-register it on every keystroke, an effect whose own
 		// write feeds its own dependencies.
 		return onUserSettingsChange(() => untrack(seedUploadAffixes));
+	});
+	$effect(() => {
+		return onRemoteSettingsChange((scope) => {
+			if (scope === 'project') untrack(seedUploadAffixes);
+		});
 	});
 	$effect(() => {
 		// The catch-up triggers, read explicitly so the untracked seed still re-runs on
@@ -1561,7 +1570,7 @@
 		// The literal string, EMPTY INCLUDED - see `storedAffix`. Deleting the key on an
 		// empty field would read back as "this project never set one", so the global
 		// default would re-seed it on the next load and undo the clearing.
-		setUi(which === 'prefix' ? DBX_UPLOAD_PREFIX_KEY : DBX_UPLOAD_POSTFIX_KEY, v);
+		setUi(which === 'prefix' ? UPLOAD_PREFIX_KEY : UPLOAD_POSTFIX_KEY, v);
 		clearUploadFeedback();
 	}
 

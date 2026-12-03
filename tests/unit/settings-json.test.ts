@@ -13,7 +13,7 @@ import {
 } from '../../src/lib/settingsJson';
 import { CHAT_MODEL_KEY, CHAT_WEB_SEARCH_KEY } from '../../src/lib/chatCell';
 import { CUSTOM_INSTRUCTIONS_CHAT_KEY, CUSTOM_INSTRUCTIONS_MAX_CHARS } from '../../src/lib/customInstructions';
-import { UPLOAD_PREFIX_DEFAULT_KEY } from '../../src/lib/uploadDefaults';
+import { UPLOAD_POSTFIX_KEY, UPLOAD_PREFIX_DEFAULT_KEY, UPLOAD_PREFIX_KEY } from '../../src/lib/uploadDefaults';
 import { VIRTUALIZE_PREF_KEY } from '../../src/lib/virtualizePref';
 import { TREE_AUTO_REVEAL_KEY } from '../../src/lib/treeExpansion';
 
@@ -111,6 +111,12 @@ describe('validateSettingsJson: accepted documents', () => {
 	it('accepts an upload prefix with date tokens', () => {
 		const text = JSON.stringify({ [UPLOAD_PREFIX_DEFAULT_KEY]: '{YYYY}-{MM}_' });
 		expect(validateSettingsJson('user', text).ok).toBe(true);
+	});
+
+	it('accepts this project\'s upload affixes, keeping "" as an answer', () => {
+		const text = JSON.stringify({ [UPLOAD_PREFIX_KEY]: '{YYYY}-{MM}_', [UPLOAD_POSTFIX_KEY]: '' });
+		const r = validateSettingsJson('project', text);
+		expect(r.ok && r.values).toEqual({ 'cellar-databricks-upload-prefix': '{YYYY}-{MM}_', 'cellar-databricks-upload-postfix': '' });
 	});
 });
 
@@ -212,6 +218,16 @@ describe('validateSettingsJson: refused documents', () => {
 	it('refuses an upload prefix with a path separator', () => {
 		const [e] = errorsOf(validateSettingsJson('user', JSON.stringify({ [UPLOAD_PREFIX_DEFAULT_KEY]: 'a/b' })));
 		expect(e.message).toContain('a Databricks file name cannot hold');
+	});
+
+	it('refuses a project upload affix with a separator', () => {
+		const [e] = errorsOf(validateSettingsJson('project', JSON.stringify({ [UPLOAD_POSTFIX_KEY]: '_a\\b' })));
+		expect(e.message).toContain('a Databricks file name cannot hold');
+	});
+
+	it('names the project file for a project upload affix put in the user document', () => {
+		const [e] = errorsOf(validateSettingsJson('user', JSON.stringify({ [UPLOAD_PREFIX_KEY]: 'x_' })));
+		expect(e.message).toBe('"cellar-databricks-upload-prefix" is a project setting. Move it to the project settings.json.');
 	});
 
 	it('reports every problem at once and yields no values', () => {

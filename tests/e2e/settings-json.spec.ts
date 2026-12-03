@@ -7,6 +7,7 @@ import { runtimeAvailable, bootCellar, killCellar, removeWorkspace } from './har
 import { CHAT_MODEL_KEY, CHAT_WEB_SEARCH_KEY } from '../../src/lib/chatCell';
 import { THEME_KEY } from '../../src/lib/settingsJson';
 import { TREE_AUTO_REVEAL_KEY } from '../../src/lib/treeExpansion';
+import { UPLOAD_POSTFIX_KEY, UPLOAD_PREFIX_KEY } from '../../src/lib/uploadDefaults';
 
 /**
  * Settings as JSON: VS Code's "Open Settings (JSON)". One tab per scope shows
@@ -188,6 +189,25 @@ test('the project settings.json from the palette applies the theme live', async 
 	const ui = uiState();
 	expect(ui[THEME_KEY]).toBe(next);
 	expect(Object.keys(ui).some((k) => k.startsWith('cellar-tabs:'))).toBe(true);
+});
+
+test('the project settings.json stores this project\'s upload affixes, "" included', async ({ page }) => {
+	await openJson(page, 'project');
+	const uiFile = join(workspace, '.cellar', 'ui-state.json');
+	const uiState = () => (existsSync(uiFile) ? JSON.parse(readFileSync(uiFile, 'utf8')) : {});
+	const theme = uiState()[THEME_KEY];
+	const keep = typeof theme === 'string' ? `  "${THEME_KEY}": "${theme}",\n` : '';
+	await replaceText(page, 'project', `{\n${keep}  "${UPLOAD_PREFIX_KEY}": "{YYYY}_",\n  "${UPLOAD_POSTFIX_KEY}": ""\n}\n`);
+	await page.keyboard.press('ControlOrMeta+s');
+	await expect(tab(page, 'project').getByTestId('settings-json-saved')).toBeVisible();
+	const ui = uiState();
+	expect(ui[UPLOAD_PREFIX_KEY]).toBe('{YYYY}_');
+	expect(ui[UPLOAD_POSTFIX_KEY]).toBe('');
+
+	await replaceText(page, 'project', `{\n${keep}  "${UPLOAD_PREFIX_KEY}": "",\n  "${UPLOAD_POSTFIX_KEY}": ""\n}\n`);
+	await page.keyboard.press('ControlOrMeta+s');
+	await expect.poll(() => uiState()[UPLOAD_PREFIX_KEY]).toBe('');
+	expect(uiState()[UPLOAD_POSTFIX_KEY]).toBe('');
 });
 
 test('an edit outside Cellar reaches a clean tab, and waits behind a banner on a dirty one', async ({ page }) => {

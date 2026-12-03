@@ -7,8 +7,9 @@
  *
  * The JSON keys ARE the store keys. The user document is the setting keys of
  * `~/.cellar/settings.json`, and the project document is the setting keys of
- * `<workspace>/.cellar/ui-state.json`. A key belongs here only when the Settings
- * modal edits it, so the JSON and the modal are two views of the same values.
+ * `<workspace>/.cellar/ui-state.json`. A key belongs here when a settings
+ * control edits it (the Settings modal, or the Databricks panel's per-project
+ * upload affixes), so the JSON and that control are two views of the same values.
  * Everything else in those files is UI state (tabs, widths, folds, section
  * order) and never appears in a document.
  */
@@ -24,7 +25,7 @@ import {
 import { isStorableAffix } from '$lib/databricksUploadName';
 import { WORKTREE_AGENT_CONFIG_KEY } from '$lib/notebookRoot';
 import { TREE_AUTO_REVEAL_KEY } from '$lib/treeExpansion';
-import { UPLOAD_POSTFIX_DEFAULT_KEY, UPLOAD_PREFIX_DEFAULT_KEY } from '$lib/uploadDefaults';
+import { UPLOAD_POSTFIX_DEFAULT_KEY, UPLOAD_POSTFIX_KEY, UPLOAD_PREFIX_DEFAULT_KEY, UPLOAD_PREFIX_KEY } from '$lib/uploadDefaults';
 import { VIRTUALIZE_PREF_KEY } from '$lib/virtualizePref';
 
 export type SettingsScope = 'user' | 'project';
@@ -178,6 +179,22 @@ export const SETTINGS: readonly SettingDef[] = [
 		type: 'boolean',
 		default: 'true',
 		description: 'Write agent config into an adopted git worktree.'
+	},
+	{
+		key: UPLOAD_PREFIX_KEY,
+		scope: 'project',
+		type: 'string',
+		check: affixCheck,
+		default: 'the user default',
+		description: 'This project’s Databricks upload name prefix. Overrides the user default, and "" means no prefix. Date tokens such as {YYYY} are expanded.'
+	},
+	{
+		key: UPLOAD_POSTFIX_KEY,
+		scope: 'project',
+		type: 'string',
+		check: affixCheck,
+		default: 'the user default',
+		description: 'This project’s Databricks upload name postfix. Overrides the user default, and "" means no postfix. Date tokens such as {YYYY} are expanded.'
 	}
 ];
 
