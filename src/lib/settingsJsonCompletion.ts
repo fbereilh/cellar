@@ -2,17 +2,20 @@
  * Key completion for a settings.json tab: typing a quote where a property name
  * belongs offers the settings of that scope not yet in the document, each with
  * its type, description and default. Accepting one inserts the key and its
- * default value, like VS Code's settings.json.
+ * default value, like VS Code's settings.json. A project key that overrides a
+ * user default gets the current user default, so accepting it changes nothing.
  */
 
 import { pickedCompletion, type Completion, type CompletionContext, type CompletionResult, type CompletionSource } from '@codemirror/autocomplete';
 import type { EditorView } from '@codemirror/view';
 import { settingsFor, type SettingDef, type SettingsScope } from '$lib/settingsJson';
+import { getUserSettingText } from '$lib/userSettings';
 
 /** Default value text inserted after a completed key. */
 function valueSnippet(def: SettingDef): string {
 	if (def.type === 'boolean') return def.default === 'true' ? 'true' : 'false';
 	if (def.values) return def.default.startsWith('"') ? def.default : `"${def.values[0]}"`;
+	if (def.userDefaultKey) return JSON.stringify(getUserSettingText(def.userDefaultKey));
 	return '""';
 }
 

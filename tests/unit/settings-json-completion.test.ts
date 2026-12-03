@@ -5,6 +5,8 @@ import { CompletionContext, type CompletionResult } from '@codemirror/autocomple
 import { settingsKeyCompletions } from '../../src/lib/settingsJsonCompletion';
 import { CHAT_MODEL_KEY, CHAT_WEB_SEARCH_KEY } from '../../src/lib/chatCell';
 import { THEME_KEY } from '../../src/lib/settingsJson';
+import { UPLOAD_PREFIX_DEFAULT_KEY, UPLOAD_PREFIX_KEY } from '../../src/lib/uploadDefaults';
+import { hydrateUserSettings } from '../../src/lib/userSettings';
 
 /**
  * **Key completion in a settings.json tab** (`$lib/settingsJsonCompletion.ts`).
@@ -48,6 +50,33 @@ describe('settingsKeyCompletions', () => {
 		const model = r.options.find((o) => o.label === CHAT_MODEL_KEY)!;
 		(model.apply as (v: EditorView, c: typeof model, f: number, t: number) => void)(view, model, from, from + 'cellar-ch'.length);
 		expect(view.state.doc.toString()).toBe(`{\n  "${CHAT_MODEL_KEY}": "sonnet"\n}`);
+	});
+
+	it('fills a project upload affix with the current user default, so accepting it changes nothing', () => {
+		const insert = () => {
+			const doc = '{\n  "cellar-databricks-upload-pre"\n}';
+			const stand = {
+				state: EditorState.create({ doc }),
+				dispatch(spec: TransactionSpec) {
+					stand.state = stand.state.update(spec).state;
+				}
+			};
+			const view = stand as unknown as EditorView;
+			const from = '{\n  "'.length;
+			const r = complete('project', '{\n  "cellar-databricks-upload-pre|"\n}')!;
+			const opt = r.options.find((o) => o.label === UPLOAD_PREFIX_KEY)!;
+			(opt.apply as (v: EditorView, c: typeof opt, f: number, t: number) => void)(
+				view,
+				opt,
+				from,
+				from + 'cellar-databricks-upload-pre'.length
+			);
+			return view.state.doc.toString();
+		};
+		hydrateUserSettings({ [UPLOAD_PREFIX_DEFAULT_KEY]: 'team_' });
+		expect(insert()).toBe(`{\n  "${UPLOAD_PREFIX_KEY}": "team_"\n}`);
+		hydrateUserSettings({});
+		expect(insert()).toBe(`{\n  "${UPLOAD_PREFIX_KEY}": ""\n}`);
 	});
 
 	it('leaves out keys already in the document', () => {

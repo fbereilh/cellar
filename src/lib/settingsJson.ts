@@ -50,6 +50,8 @@ export interface SettingDef {
 	check?: (value: string) => string | null;
 	/** What the app does when the key is absent. Shown in completion. */
 	default: string;
+	/** The user setting whose value applies while this project key is absent. */
+	userDefaultKey?: string;
 	description: string;
 }
 
@@ -186,6 +188,7 @@ export const SETTINGS: readonly SettingDef[] = [
 		type: 'string',
 		check: affixCheck,
 		default: 'the user default',
+		userDefaultKey: UPLOAD_PREFIX_DEFAULT_KEY,
 		description: 'This project’s Databricks upload name prefix. Overrides the user default, and "" means no prefix. Date tokens such as {YYYY} are expanded.'
 	},
 	{
@@ -194,6 +197,7 @@ export const SETTINGS: readonly SettingDef[] = [
 		type: 'string',
 		check: affixCheck,
 		default: 'the user default',
+		userDefaultKey: UPLOAD_POSTFIX_DEFAULT_KEY,
 		description: 'This project’s Databricks upload name postfix. Overrides the user default, and "" means no postfix. Date tokens such as {YYYY} are expanded.'
 	}
 ];
