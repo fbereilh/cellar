@@ -930,9 +930,21 @@ test.describe('upload name affixes', () => {
 		await expect(page.getByTestId('databricks-upload-prefix')).toHaveValue('../../Shared/');
 		await expect(nameError).toContainText('prefix');
 
+		// A change to the OTHER affix's stored value moves only that field.
+		const postfixOnly = await page.request.put(`${baseURL}/api/settings-json`, {
+			data: { scope: 'project', content: JSON.stringify({ ...JSON.parse(document), [POSTFIX_KEY]: '_v2' }) }
+		});
+		expect(postfixOnly.status()).toBe(200);
+		await expect(page.getByTestId('databricks-upload-postfix')).toHaveValue('_v2');
+		await expect(page.getByTestId('databricks-upload-prefix')).toHaveValue('../../Shared/');
+		await expect(nameError).toContainText('prefix');
+
 		// A real change to the stored value does replace it.
 		const changed = await page.request.put(`${baseURL}/api/settings-json`, {
-			data: { scope: 'project', content: JSON.stringify({ ...JSON.parse(document), [PREFIX_KEY]: 'other_' }) }
+			data: {
+				scope: 'project',
+				content: JSON.stringify({ ...JSON.parse(document), [PREFIX_KEY]: 'other_', [POSTFIX_KEY]: '_v2' })
+			}
 		});
 		expect(changed.status()).toBe(200);
 		await expect(page.getByTestId('databricks-upload-prefix')).toHaveValue('other_');

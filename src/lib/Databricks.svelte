@@ -1381,8 +1381,8 @@
 		}
 		const arrived = uploadSeedDeferred && uploadFeedbackSeq !== uploadSeedDeferredAt;
 		uploadSeedDeferred = false;
-		uploadPrefix = seededPrefix = prefix;
-		uploadPostfix = seededPostfix = postfix;
+		if (prefix !== seededPrefix) uploadPrefix = seededPrefix = prefix;
+		if (postfix !== seededPostfix) uploadPostfix = seededPostfix = postfix;
 		// Whatever arrived while this seed waited is kept, armed confirm included - see
 		// the note above for why the `exists` shape is the case that decides this.
 		if (!arrived) clearUploadFeedback();
