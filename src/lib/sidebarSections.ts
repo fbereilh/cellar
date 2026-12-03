@@ -27,6 +27,51 @@ export const DEFAULT_SECTION_ORDER: readonly string[] = Object.freeze([
 	'search'
 ]);
 
+/** The name each section's header shows, also used by the Sections menu. */
+export const SECTION_LABELS: Readonly<Record<string, string>> = Object.freeze({
+	files: 'Files',
+	git: 'Git',
+	kernels: 'Kernels',
+	databricks: 'Databricks',
+	chat: 'Chat',
+	environment: 'Environment',
+	agent: 'Connect an agent',
+	outline: 'Outline',
+	history: 'History',
+	vars: 'Variables',
+	search: 'Search'
+});
+
+/** Per-project UI-state key holding the ids of the sections the user hid. */
+export const HIDDEN_SECTIONS_KEY = 'cellar-sidebar-hidden';
+
+/**
+ * Clean a persisted list of hidden section ids.
+ *
+ * The saved value is untrusted (hand-edited, or written by another build), so
+ * only known, string ids survive, each once, in `defaults` order. Hiding never
+ * touches the saved section ORDER: a section shown again returns to its place.
+ *
+ * @param saved value read from the UI-state store (anything at all)
+ */
+export function reconcileHiddenSections(
+	saved: unknown,
+	defaults: readonly string[] = DEFAULT_SECTION_ORDER
+): string[] {
+	if (!Array.isArray(saved)) return [];
+	return defaults.filter((key) => saved.includes(key));
+}
+
+/** `hidden` with `key` added or removed, in `defaults` order. */
+export function setSectionHidden(
+	hidden: readonly string[],
+	key: string,
+	hide: boolean,
+	defaults: readonly string[] = DEFAULT_SECTION_ORDER
+): string[] {
+	return defaults.filter((k) => (k === key ? hide : hidden.includes(k)));
+}
+
 /**
  * Merge a persisted order with the defaults.
  *

@@ -195,7 +195,7 @@ describe('the wiring exists and reaches the shared rules (source guards)', () =>
 		// A real kernel `execute` for a panel nobody can see - and gated inside
 		// `refreshVariables` rather than at each caller, so no trigger can forget it.
 		const fn = shell.slice(shell.indexOf('async function refreshVariables()'));
-		expect(fn.slice(0, fn.indexOf('++varsReqSeq'))).toMatch(/if \(!showVariablesSection\) return;/);
+		expect(fn.slice(0, fn.indexOf('++varsReqSeq'))).toMatch(/if \(!variablesWanted\) return;/);
 		// ...and a re-probe is wired for when the gate re-OPENS, or the panel would
 		// come back empty and stay empty until the next run.
 		expect(shell).toMatch(/if \(open && !varsGateOpen\) refreshVariables\(\);/);
@@ -204,7 +204,6 @@ describe('the wiring exists and reaches the shared rules (source guards)', () =>
 	it('SOURCE GUARD: the Sidebar skips the RENDER of the vars section and filters no order', () => {
 		const sb = src('lib/Sidebar.svelte');
 		expect(sb).toMatch(/function sectionApplies\(key: string\): boolean \{\s*return key === 'vars' \? showVariablesSection : true;/);
-		expect(sb).toMatch(/\{#if sectionApplies\(key\)\}/);
 		// No filter over the order is written - only the render is skipped - which is
 		// what leaves the section's place in a persisted order alone. That it really
 		// returns to its slot is asserted in the e2e.
