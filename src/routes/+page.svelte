@@ -17,6 +17,7 @@
 	import { subscribeEvents, originId } from '$lib/events-client';
 	import type { ClientEvent } from '$lib/events-client';
 	import { hydrateUiState, getUi, setUi } from '$lib/uiState';
+	import { HIDDEN_SECTIONS_KEY, reconcileHiddenSections, setSectionHidden } from '$lib/sidebarSections';
 	import { hydrateUserSettings } from '$lib/userSettings';
 	import { resolveVirtualize, VIRTUALIZE_PREF_KEY } from '$lib/virtualizePref';
 	import { relativeTimeLong } from '$lib/relativeTime';
@@ -572,6 +573,17 @@
 	// to strand, which is what makes hiding the right side of the captain's
 	// hide-vs-grey test here.
 	const showVariablesSection = $derived(notebookHasPythonNamespace(activeNotebookLanguage));
+	// The sidebar sections the user chose to hide. Owned here, not in the Sidebar,
+	// because the Sidebar unmounts with the sidebar while the variables probe below
+	// must still know the user hid Variables. Read synchronously (hydrated above).
+	let hiddenSections = $state(reconcileHiddenSections(getUi<unknown>(HIDDEN_SECTIONS_KEY, null)));
+	function setSidebarSectionHidden(key: string, hide: boolean) {
+		hiddenSections = setSectionHidden(hiddenSections, key, hide);
+		setUi(HIDDEN_SECTIONS_KEY, hiddenSections);
+	}
+	// Is the Variables section on screen when the sidebar is? Only then is the
+	// variables probe (a real kernel `execute`) worth running.
+	const variablesWanted = $derived(showVariablesSection && !hiddenSections.includes('vars'));
 	// The palette twin of the notebook toolbar's Consolidate imports button; same
 	// shared rule, so the two surfaces of one action cannot disagree.
 	const offersConsolidateImports = $derived(notebookUsesImportsCell(activeNotebookLanguage));
@@ -1498,11 +1510,12 @@
 		// A Mojo notebook has no Python namespace to report on, and its section is not
 		// rendered, so the probe would be a real kernel `execute` (serialized on that
 		// kernel's exec lock, between the user's own cells) for a panel nobody can
-		// see. Gated on the SAME rule that hides it, so the two can never disagree -
+		// see. The same holds when the user hid the section. Gated on the SAME rules
+		// that hide it, so the two can never disagree -
 		// and the gate is here rather than at each caller, because every trigger (the
 		// mount restore, a run ending, a foreign run, a Databricks session change)
 		// would otherwise have to remember it.
-		if (!showVariablesSection) return;
+		if (!variablesWanted) return;
 		const seq = ++varsReqSeq;
 		varsLoading = true;
 		varsError = '';
@@ -1531,8 +1544,8 @@
 	}
 
 	/**
-	 * Probe once when the gate OPENS - a switch back to Python, or tabbing from a
-	 * Mojo notebook to a Python one. Nothing else would: every other trigger is a
+	 * Probe once when the gate OPENS - a switch back to Python, tabbing from a
+	 * Mojo notebook to a Python one, or showing a hidden section again. Nothing else would: every other trigger is a
 	 * run or kernel event that may never come, so the section would return empty
 	 * and stay empty until the user ran a cell or pressed Refresh. `varsGateOpen`
 	 * starts TRUE so the mount-time probe in `onMount` is never doubled, and it is a
@@ -1541,7 +1554,7 @@
 	 */
 	let varsGateOpen = true;
 	$effect(() => {
-		const open = showVariablesSection;
+		const open = variablesWanted;
 		if (open && !varsGateOpen) refreshVariables();
 		varsGateOpen = open;
 	});
@@ -2074,6 +2087,8 @@
 					{fsRefreshSignal}
 					nbdev={data.nbdev}
 					{showVariablesSection}
+					{hiddenSections}
+					onSetSectionHidden={setSidebarSectionHidden}
 					onRefreshVars={refreshVariables}
 					onRefreshKernel={refreshKernel}
 					onInterruptKernel={interruptKernel}

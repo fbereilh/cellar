@@ -10,7 +10,7 @@
 	import TreeEntryInput from '$lib/TreeEntryInput.svelte';
 	import { kernelStatusLabel, kernelDotClass, formatMemory } from '$lib/kernelBadge';
 	import { isOverKernelCap } from '$lib/kernelCap';
-	import { DEFAULT_SECTION_ORDER, reconcileSectionOrder } from '$lib/sidebarSections';
+	import { DEFAULT_SECTION_ORDER, SECTION_LABELS, reconcileSectionOrder } from '$lib/sidebarSections';
 	import { outlineRows as buildOutlineRows, sectionRunState, headingNumberPrefix } from '$lib/headings';
 	import {
 		searchNotebook,
@@ -129,6 +129,14 @@
 		 * other mount behaves exactly as before.
 		 */
 		showVariablesSection?: boolean;
+		/**
+		 * The sections the user chose to hide, and the setter the Sections menu
+		 * calls. Owned by the shell (see `hiddenSections` in `+page.svelte`). A
+		 * hidden section is not rendered, so it loads nothing, and it keeps its
+		 * place in the saved order.
+		 */
+		hiddenSections?: readonly string[];
+		onSetSectionHidden?: (key: string, hide: boolean) => void;
 		varsLoading?: boolean;
 		varsError?: string;
 		onRefreshVars?: () => void;
@@ -203,6 +211,8 @@
 		maxKernels = 8,
 		variables,
 		showVariablesSection = true,
+		hiddenSections = [],
+		onSetSectionHidden,
 		varsLoading,
 		varsError,
 		onRefreshVars,
@@ -377,6 +387,58 @@
 	function sectionApplies(key: string): boolean {
 		return key === 'vars' ? showVariablesSection : true;
 	}
+	/** Is this section on screen: it applies AND the user has not hidden it. */
+	function sectionShown(key: string): boolean {
+		return sectionApplies(key) && !hiddenSections.includes(key);
+	}
+	const allHidden = $derived(sectionOrder.every((k) => !sectionShown(k)));
+
+	// ---- Sections menu (choose which sections show) -------------------------
+	// One menu, two ways in: the Sections button at the foot of the sidebar, and a
+	// right-click on any section header (which adds "Hide <section>" on top). The
+	// footer button never scrolls away and never hides, so even with every section
+	// hidden the way back is on screen.
+	let sectionsMenu = $state<{ x: number; y: number; fromBottom: boolean; key: string | null } | null>(null);
+	let sectionsMenuEl = $state<HTMLDivElement | null>(null);
+	function openSectionsMenuAt(e: MouseEvent, key: string) {
+		e.preventDefault();
+		sectionsMenu = { x: e.clientX, y: e.clientY, fromBottom: false, key };
+	}
+	function toggleSectionsMenu(e: MouseEvent) {
+		if (sectionsMenu) {
+			sectionsMenu = null;
+			return;
+		}
+		const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+		// Opens upward from the footer button: its bottom edge sits just above it.
+		sectionsMenu = { x: r.left, y: window.innerHeight - r.top + 4, fromBottom: true, key: null };
+	}
+	function closeSectionsMenu() {
+		sectionsMenu = null;
+	}
+	function hideSection(key: string) {
+		onSetSectionHidden?.(key, true);
+		closeSectionsMenu();
+	}
+	// A right-click low on the screen would push the menu past the window edge, so
+	// once it renders, pull it back inside. The footer menu opens upward already.
+	$effect(() => {
+		const el = sectionsMenuEl;
+		const m = sectionsMenu;
+		if (!el || !m || m.fromBottom) return;
+		const r = el.getBoundingClientRect();
+		const x = Math.max(4, Math.min(m.x, window.innerWidth - r.width - 4));
+		const y = Math.max(4, Math.min(m.y, window.innerHeight - r.height - 4));
+		if (x !== m.x || y !== m.y) sectionsMenu = { ...m, x, y };
+	});
+	$effect(() => {
+		if (!sectionsMenu) return;
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === 'Escape') closeSectionsMenu();
+		};
+		window.addEventListener('keydown', onKey);
+		return () => window.removeEventListener('keydown', onKey);
+	});
 
 	// Persisted in the per-project UI-state store (port-independent), not
 	// `localStorage` - see `$lib/uiState.js`.
@@ -483,15 +545,29 @@
 			gitDetached = false;
 		}
 	}
+	// A hidden Files section loads nothing: the tree and its git decorations are
+	// read only while it can be seen, and read afresh when it is shown again.
+	const filesShown = $derived(!hiddenSections.includes('files'));
 	function refreshFiles() {
+		if (!filesShown) return;
 		loadTree();
 		loadGit();
 	}
+	// Starts TRUE so the mount-time load below is never doubled (`varsGateOpen`'s
+	// idiom in `+page.svelte`). A plain `let`, so the effect tracks the gate alone.
+	let filesWereShown = true;
+	$effect(() => {
+		const shown = filesShown;
+		if (shown && !filesWereShown) refreshFiles();
+		filesWereShown = shown;
+	});
 	// Refresh git decorations on: mount, manual refresh, saves (parent bumps
 	// fsRefreshSignal), and window focus — matches how VS Code re-reads status.
 	onMount(() => {
 		refreshFiles();
-		const onFocus = () => loadGit();
+		const onFocus = () => {
+			if (filesShown) loadGit();
+		};
 		window.addEventListener('focus', onFocus);
 		return () => window.removeEventListener('focus', onFocus);
 	});
@@ -1222,10 +1298,11 @@
 </script>
 
 <!-- Section drag handle + collapse header, shared by every section. -->
-{#snippet header(key: string, label: string, testid: string)}
+{#snippet header(key: string, testid: string)}
 	<button
 		class="flex shrink-0 cursor-grab items-center px-1.5 py-2 text-base-content/25 hover:text-base-content/60 active:cursor-grabbing"
 		draggable="true"
+		oncontextmenu={(e) => openSectionsMenuAt(e, key)}
 		ondragstart={(e) => onSecDragStart(e, key)}
 		ondragend={endSecDrag}
 		title="Drag to reorder section"
@@ -1234,9 +1311,9 @@
 	>
 		<svg class="h-3 w-3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.6" /><circle cx="15" cy="6" r="1.6" /><circle cx="9" cy="12" r="1.6" /><circle cx="15" cy="12" r="1.6" /><circle cx="9" cy="18" r="1.6" /><circle cx="15" cy="18" r="1.6" /></svg>
 	</button>
-	<button class="flex flex-1 items-center gap-1.5 py-2 pr-2 text-left text-xs font-semibold uppercase tracking-wide text-base-content/60 hover:text-base-content" onclick={() => toggle(key)} data-testid={testid}>
+	<button class="flex flex-1 items-center gap-1.5 py-2 pr-2 text-left text-xs font-semibold uppercase tracking-wide text-base-content/60 hover:text-base-content" onclick={() => toggle(key)} oncontextmenu={(e) => openSectionsMenuAt(e, key)} data-testid={testid}>
 		<svg class="h-3 w-3 transition-transform {open[key] ? 'rotate-90' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
-		{label}
+		{SECTION_LABELS[key]}
 	</button>
 {/snippet}
 
@@ -1254,7 +1331,7 @@
 
 {#snippet filesSection()}
 	<div class="flex items-center">
-		{@render header('files', 'Files', 'section-files')}
+		{@render header('files', 'section-files')}
 		<button
 			class="btn btn-ghost btn-xs btn-square text-base-content/40"
 			onclick={() => startNew('file', { type: 'root', path: '' })}
@@ -1365,7 +1442,7 @@
 
 {#snippet gitSection()}
 	<div class="flex items-center">
-		{@render header('git', 'Git', 'section-git')}
+		{@render header('git', 'section-git')}
 		<!-- The refresh button is offered only while the panel is mounted: the section
 		     is unmounted when collapsed, so there is nothing to refresh (and no stale
 		     data to be refreshed) until it is open. -->
@@ -1572,7 +1649,7 @@
 
 {#snippet kernelsSection()}
 	<div class="flex items-center">
-		{@render header('kernels', 'Kernels', 'section-kernels')}
+		{@render header('kernels', 'section-kernels')}
 		{#if kernelCount > 0}
 			<span
 				class="badge badge-xs shrink-0 {kernelsOverCap ? 'badge-warning' : 'badge-neutral'}"
@@ -1678,7 +1755,7 @@
 
 {#snippet databricksSection()}
 	<div class="flex items-center">
-		{@render header('databricks', 'Databricks', 'section-databricks')}
+		{@render header('databricks', 'section-databricks')}
 		{#if databricksMounted}
 			{@render refreshBtn(() => databricksComp?.refresh?.(), 'Refresh Databricks status')}
 		{/if}
@@ -1704,7 +1781,7 @@
 
 {#snippet chatSection()}
 	<div class="flex items-center">
-		{@render header('chat', 'Chat', 'section-chat')}
+		{@render header('chat', 'section-chat')}
 		{#if chatMounted}
 			{@render refreshBtn(() => chatComp?.refresh?.(), 'Refresh chat account status')}
 		{/if}
@@ -1721,7 +1798,7 @@
 
 {#snippet environmentSection()}
 	<div class="flex items-center">
-		{@render header('environment', 'Environment', 'section-environment')}
+		{@render header('environment', 'section-environment')}
 		{@render refreshBtn(() => environmentComp?.refresh?.(), 'Refresh environment')}
 	</div>
 	<!-- Mounted lazily on first open, then kept mounted (hidden) so collapsing the
@@ -1736,7 +1813,7 @@
 
 {#snippet agentSection()}
 	<div class="flex items-center">
-		{@render header('agent', 'Connect an agent', 'section-agent')}
+		{@render header('agent', 'section-agent')}
 	</div>
 	{#if open.agent}
 		<div class="px-3 pb-3" data-testid="agent-body">
@@ -1879,7 +1956,7 @@
 
 {#snippet outlineSection()}
 	<div class="flex items-center">
-		{@render header('outline', 'Outline', 'section-outline')}
+		{@render header('outline', 'section-outline')}
 		{#if open.outline && outlineRows.length}
 			<!-- Per-level heading auto-numbering (display-only): a small gear opens
 			     H1-H6 checkboxes. The numbers are computed from the heading structure
@@ -2023,7 +2100,7 @@
 
 {#snippet checkpointsSection()}
 	<div class="flex items-center">
-		{@render header('history', 'History', 'section-history')}
+		{@render header('history', 'section-history')}
 		<button
 			class="btn btn-ghost btn-xs btn-square text-base-content/40 hover:text-base-content"
 			onclick={() => checkpointsComp?.checkpointNow()}
@@ -2043,7 +2120,7 @@
 
 {#snippet varsSection()}
 	<div class="flex items-center">
-		{@render header('vars', 'Variables', 'section-vars')}
+		{@render header('vars', 'section-vars')}
 		{@render refreshBtn(onRefreshVars, 'Refresh variables', varsLoading, 'vars-refresh')}
 	</div>
 	{#if open.vars}
@@ -2080,7 +2157,7 @@
 
 {#snippet searchSection()}
 	<div class="flex items-center">
-		{@render header('search', 'Search', 'section-search')}
+		{@render header('search', 'section-search')}
 	</div>
 	{#if open.search}
 		<div class="px-3 pb-3" data-testid="search-body">
@@ -2162,7 +2239,7 @@
 		     it applies, so a project that is not nbdev's pays no chrome. -->
 		<NbdevNotice initial={nbdev} {fsRefreshSignal} />
 		{#each sectionOrder as key (key)}
-			{#if sectionApplies(key)}
+			{#if sectionShown(key)}
 				<section
 					class="relative border-b border-base-300 {dragKey === key ? 'opacity-40' : ''}"
 					ondragover={(e) => onSecDragOver(e, key)}
@@ -2177,8 +2254,70 @@
 				</section>
 			{/if}
 		{/each}
+		{#if allHidden}
+			<p class="px-4 py-6 text-center text-[11px] leading-relaxed text-base-content/45" data-testid="sidebar-all-hidden">
+				Every section is hidden. Choose the ones to show from Sections below.
+			</p>
+		{/if}
+	</div>
+	<div class="flex shrink-0 items-center border-t border-base-300 px-1 py-1">
+		<button
+			class="btn btn-ghost btn-xs h-6 min-h-6 gap-1.5 px-1.5 text-[11px] font-normal {sectionsMenu?.fromBottom ? 'text-base-content' : 'text-base-content/55'} hover:text-base-content"
+			onclick={toggleSectionsMenu}
+			title="Choose which sections to show"
+			aria-expanded={!!sectionsMenu?.fromBottom}
+			data-testid="sidebar-sections-button"
+		>
+			<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 17 2 2 4-4" /><path d="m3 7 2 2 4-4" /><path d="M13 6h8" /><path d="M13 12h8" /><path d="M13 18h8" /></svg>
+			Sections
+			{#if hiddenSections.length}
+				<span class="text-base-content/40" data-testid="sidebar-hidden-count">· {hiddenSections.length} hidden</span>
+			{/if}
+		</button>
 	</div>
 </aside>
+
+<!-- ==== Sections menu (which sections show) ============================== -->
+{#if sectionsMenu}
+	{@const menuKey = sectionsMenu.key}
+	<!-- Backdrop: any click / right-click / scroll dismisses the menu. Escape is
+	     the keyboard route out. -->
+	<!-- svelte-ignore a11y_no_static_element_interactions -->
+	<!-- svelte-ignore a11y_click_events_have_key_events -->
+	<div
+		class="fixed inset-0 z-40"
+		onclick={closeSectionsMenu}
+		oncontextmenu={(e) => { e.preventDefault(); closeSectionsMenu(); }}
+		onwheel={closeSectionsMenu}
+	></div>
+	<div
+		bind:this={sectionsMenuEl}
+		class="fixed z-50 min-w-48 rounded-md border border-base-300 bg-base-100 py-1 text-xs shadow-lg"
+		style="left: {sectionsMenu.x}px; {sectionsMenu.fromBottom ? 'bottom' : 'top'}: {sectionsMenu.y}px"
+		data-testid="sidebar-sections-menu"
+	>
+		{#if menuKey}
+			{@render menuItem(`Hide ${SECTION_LABELS[menuKey]}`, 'sections-menu-hide', () => hideSection(menuKey))}
+			{@render menuSep()}
+		{/if}
+		<p class="px-3 pb-0.5 pt-1 text-[11px] font-semibold text-base-content/50">Show sections</p>
+		{#each sectionOrder as key (key)}
+			<label class="flex cursor-pointer items-center gap-2 px-3 py-1 text-base-content/90 hover:bg-base-300/70">
+				<input
+					type="checkbox"
+					class="checkbox checkbox-xs checkbox-primary"
+					checked={!hiddenSections.includes(key)}
+					onchange={(e) => onSetSectionHidden?.(key, !e.currentTarget.checked)}
+					data-testid="sections-menu-toggle-{key}"
+				/>
+				<span class="truncate">{SECTION_LABELS[key]}</span>
+				{#if !sectionApplies(key)}
+					<span class="ml-auto pl-2 text-[10px] text-base-content/40" data-testid="sections-menu-na-{key}">not in this notebook</span>
+				{/if}
+			</label>
+		{/each}
+	</div>
+{/if}
 
 <!-- ==== File-tree context menu =========================================== -->
 {#snippet menuItem(label: string, testid: string, action: () => void, danger = false, disabledReason = '')}
