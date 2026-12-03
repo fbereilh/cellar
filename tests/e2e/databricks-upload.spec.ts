@@ -889,6 +889,8 @@ test.describe('upload name affixes', () => {
 		await openNotebook(page);
 		await openDatabricksSection(page);
 
+		await page.getByTestId('databricks-upload-prefix').fill('team_');
+		await expect.poll(() => storedAffixes(page)).toEqual({ prefix: 'team_', postfix: undefined });
 		await page.getByTestId('databricks-upload-prefix').fill('../../Shared/');
 
 		// Refused, not quietly repaired: a sanitized name is one the preview promised and
@@ -909,7 +911,48 @@ test.describe('upload name affixes', () => {
 			await expect(page.getByTestId(field)).toHaveAttribute('aria-describedby', errorId!);
 		}
 
+		// The refused affix is never stored, so the last good one stays, and the project
+		// settings.json, which holds it, still saves.
+		const doc = await page.request.get(`${baseURL}/api/settings-json?scope=project`);
+		const { document } = (await doc.json()) as { document: string };
+		expect(JSON.parse(document)[PREFIX_KEY]).toBe('team_');
+		const save = await page.request.put(`${baseURL}/api/settings-json`, {
+			data: { scope: 'project', content: document }
+		});
+		expect(save.status()).toBe(200);
+		expect((await storedAffixes(page)).prefix).toBe('team_');
+
+		// Folding and reopening the section re-reads the store. The stored value did not
+		// move, so what was typed stays on screen with its reason.
+		await page.getByTestId('section-databricks').click();
+		await expect(page.getByTestId('databricks-body')).toBeHidden();
+		await openDatabricksSection(page);
+		await expect(page.getByTestId('databricks-upload-prefix')).toHaveValue('../../Shared/');
+		await expect(nameError).toContainText('prefix');
+
+		// A change to the OTHER affix's stored value moves only that field.
+		const postfixOnly = await page.request.put(`${baseURL}/api/settings-json`, {
+			data: { scope: 'project', content: JSON.stringify({ ...JSON.parse(document), [POSTFIX_KEY]: '_v2' }) }
+		});
+		expect(postfixOnly.status()).toBe(200);
+		await expect(page.getByTestId('databricks-upload-postfix')).toHaveValue('_v2');
+		await expect(page.getByTestId('databricks-upload-prefix')).toHaveValue('../../Shared/');
+		await expect(nameError).toContainText('prefix');
+
+		// A real change to the stored value does replace it.
+		const changed = await page.request.put(`${baseURL}/api/settings-json`, {
+			data: {
+				scope: 'project',
+				content: JSON.stringify({ ...JSON.parse(document), [PREFIX_KEY]: 'other_', [POSTFIX_KEY]: '_v2' })
+			}
+		});
+		expect(changed.status()).toBe(200);
+		await expect(page.getByTestId('databricks-upload-prefix')).toHaveValue('other_');
+		await expect(nameError).toHaveCount(0);
+
 		// And it recovers the moment the separator goes - the link goes with the reason.
+		await page.getByTestId('databricks-upload-prefix').fill('../../Shared/');
+		await expect(nameError).toContainText('prefix');
 		await page.getByTestId('databricks-upload-prefix').fill('shared_');
 		await expect(nameError).toHaveCount(0);
 		await expect(page.getByTestId('databricks-upload')).toBeEnabled();

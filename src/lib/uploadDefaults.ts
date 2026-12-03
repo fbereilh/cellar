@@ -14,3 +14,11 @@
  */
 export const UPLOAD_PREFIX_DEFAULT_KEY = 'cellar-databricks-upload-prefix-default';
 export const UPLOAD_POSTFIX_DEFAULT_KEY = 'cellar-databricks-upload-postfix-default';
+
+/**
+ * The per-project KEYS (in `.cellar/ui-state.json`) that override those defaults.
+ * The Databricks panel writes them and the project settings.json registry exposes
+ * them. An empty string is an answer ("no affix in this project"), never a delete.
+ */
+export const UPLOAD_PREFIX_KEY = 'cellar-databricks-upload-prefix';
+export const UPLOAD_POSTFIX_KEY = 'cellar-databricks-upload-postfix';

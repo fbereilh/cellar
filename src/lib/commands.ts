@@ -42,6 +42,8 @@ export interface AppCommandHandlers {
 	consolidateImports: () => void;
 	exportModule: () => void;
 	openSettings: () => void;
+	/** Open the settings of `scope` as JSON in an editor tab. */
+	openSettingsJson: (scope: 'user' | 'project') => void;
 }
 
 /** Context passed to `buildCommands`. */
@@ -167,7 +169,12 @@ export function buildCommands({
 		cmd('export-module', 'Export to module', 'Application', () => app.exportModule(), {
 			disabled: !hasNotebook
 		}),
-		cmd('open-settings', 'Open settings', 'Application', () => app.openSettings())
+		cmd('open-settings', 'Open settings', 'Application', () => app.openSettings()),
+		// VS Code's "Open User Settings (JSON)" / "Open Workspace Settings (JSON)".
+		cmd('open-user-settings-json', 'Open user settings (JSON)', 'Application', () => app.openSettingsJson('user')),
+		cmd('open-project-settings-json', 'Open project settings (JSON)', 'Application', () =>
+			app.openSettingsJson('project')
+		)
 	];
 }
 

@@ -12,6 +12,8 @@
 	interface Tab {
 		id: string;
 		title: string;
+		/** Muted text after the title, such as a settings.json tab's "User" or "Project". */
+		detail?: string;
 		preview?: boolean;
 		dirty?: boolean;
 		closable?: boolean;
@@ -616,7 +618,15 @@
 				</li>
 				<div class="divider my-1"></div>
 				<li>
-					<button onclick={onOpenSettings} data-testid="open-settings">
+					<!-- The menu is a focus-based dropdown: it stays open until focus leaves
+					     it, so it would sit behind the Settings modal. Blurring closes it. -->
+					<button
+						onclick={() => {
+							(document.activeElement as HTMLElement | null)?.blur();
+							onOpenSettings();
+						}}
+						data-testid="open-settings"
+					>
 						<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>
 						Settings
 					</button>
@@ -663,7 +673,7 @@
 				id={tabDomId(tab.id)}
 				aria-controls={tabPanelDomId(tab.id)}
 				aria-selected={tab.id === activeTabId}
-				aria-label="{tab.title}, tab {i + 1} of {tabs.length}"
+				aria-label="{tab.title}{tab.detail ? ` (${tab.detail})` : ''}, tab {i + 1} of {tabs.length}"
 				onfocusin={() => (focusedTabId = tab.id)}
 				onpointerdown={(e) => onTabPointerDown(e, tab.id)}
 				onkeydown={(e) => onTabKeydown(e, tab.id, i)}
@@ -705,6 +715,9 @@
 					</span>
 				{/if}
 				<span class="truncate py-2 {tab.preview ? 'italic' : ''}">{tab.title}</span>
+				{#if tab.detail}
+					<span class="shrink-0 text-xs text-base-content/45" data-testid="tab-detail">{tab.detail}</span>
+				{/if}
 				{#if tab.dirty}
 					<span class="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" title="Unsaved changes" data-testid="tab-dirty"></span>
 				{/if}

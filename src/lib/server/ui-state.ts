@@ -38,11 +38,12 @@ import {
 /** The flat preference map persisted to `.cellar/ui-state.json`. */
 export type UiState = JsonStoreData;
 
-function storePath(): string {
+/** `<workspace>/.cellar/ui-state.json`. */
+export function uiStatePath(): string {
 	return join(workspaceRoot(), '.cellar', 'ui-state.json');
 }
 
-const store = createJsonStore(storePath);
+const store = createJsonStore(uiStatePath);
 
 /** The whole preference map (a copy, so callers can't mutate the cache). */
 export function getUiState(): UiState {
@@ -55,6 +56,16 @@ export function getUiState(): UiState {
  */
 export function setUiState(patch: UiState | null | undefined): UiState {
 	return store.set(patch);
+}
+
+/** Drop the in-memory copy, so the next read comes from disk. Tests only. */
+export function __resetUiStateCache(): void {
+	store.reset();
+}
+
+/** Merge `patch` and write it now. Throws, changing nothing, when the write fails. */
+export function commitUiState(patch: UiState): UiState {
+	return store.commit(patch);
 }
 
 /**

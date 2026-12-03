@@ -1,4 +1,5 @@
 import { json } from '@sveltejs/kit';
+import { noteStoreWrite } from '$lib/server/settings-json';
 import { getUiState, setUiState } from '$lib/server/ui-state';
 
 /** The whole per-project UI-preference map (see `$lib/server/ui-state.js`). */
@@ -20,5 +21,8 @@ export async function PUT({ request }) {
 	if (!body || typeof body !== 'object' || Array.isArray(body)) {
 		return json({ error: 'expected an object of key→value updates' }, { status: 400 });
 	}
-	return json(setUiState(body));
+	const updated = setUiState(body);
+	// A Settings UI change shows in an open project settings.json.
+	noteStoreWrite('project', body, request.headers.get('x-cellar-origin'));
+	return json(updated);
 }

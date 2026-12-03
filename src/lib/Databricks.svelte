@@ -19,7 +19,13 @@
 	import { subscribeEvents } from '$lib/events-client';
 	import { getUi, setUi, setUiNow } from '$lib/uiState';
 	import { getUserSettingText, onUserSettingsChange } from '$lib/userSettings';
-	import { UPLOAD_PREFIX_DEFAULT_KEY, UPLOAD_POSTFIX_DEFAULT_KEY } from '$lib/uploadDefaults';
+	import { onRemoteSettingsChange } from '$lib/settingsSync';
+	import {
+		UPLOAD_PREFIX_DEFAULT_KEY,
+		UPLOAD_POSTFIX_DEFAULT_KEY,
+		UPLOAD_PREFIX_KEY,
+		UPLOAD_POSTFIX_KEY
+	} from '$lib/uploadDefaults';
 	import { normalizeDatabricksHost } from '$lib/databricksHost';
 	import { SDK_DBUTILS_FOREIGN_WARNING, type SdkDbutilsState } from '$lib/dbutilsShim';
 	import {
@@ -43,6 +49,7 @@
 	import {
 		UPLOAD_DATE_TOKENS,
 		expandDateTokens,
+		isStorableAffix,
 		resolveUploadName,
 		unknownAffixTokens,
 		unknownTokenWarning
@@ -1280,8 +1287,6 @@
 	// The rule (assembly, date tokens, the separator refusal) is NOT here - it is
 	// `$lib/databricksUploadName`, shared with the server, so the name previewed
 	// below and the name the workspace receives cannot drift apart.
-	const DBX_UPLOAD_PREFIX_KEY = 'cellar-databricks-upload-prefix';
-	const DBX_UPLOAD_POSTFIX_KEY = 'cellar-databricks-upload-postfix';
 	let uploadPrefix = $state('');
 	let uploadPostfix = $state('');
 	/**
@@ -1317,9 +1322,12 @@
 	 * Settings copy promised it applied to every project that had not set its own.
 	 *
 	 * Safe to run at any time precisely BECAUSE of the direction: a project with an
-	 * answer of its own always wins, and every keystroke writes that answer through
-	 * `setUi` (which updates the client cache synchronously), so a re-read while the
-	 * user is typing returns exactly what they typed and can never clobber it.
+	 * answer of its own always wins, and the seed acts only when the STORED affixes move
+	 * (`seededPrefix`/`seededPostfix` hold what the fields last took from the store or
+	 * wrote to it). A storable keystroke is written through `setUi` and recorded there,
+	 * so a re-read while typing finds nothing new. A refused keystroke (a separator) is
+	 * never stored, so the field and the store differ, and comparing against the field
+	 * would put the stored value back over what was typed and hide the reason.
 	 *
 	 * A seed that MOVES an affix drops the previous attempt's feedback, exactly as
 	 * typing does (`setUploadAffix`): the "uploaded to" note and the armed replace
@@ -1353,10 +1361,12 @@
 	 */
 	let uploadSeedDeferred = false;
 	let uploadSeedDeferredAt = 0;
+	let seededPrefix = '';
+	let seededPostfix = '';
 	function seedUploadAffixes() {
-		const prefix = storedAffix(DBX_UPLOAD_PREFIX_KEY, UPLOAD_PREFIX_DEFAULT_KEY);
-		const postfix = storedAffix(DBX_UPLOAD_POSTFIX_KEY, UPLOAD_POSTFIX_DEFAULT_KEY);
-		if (prefix === uploadPrefix && postfix === uploadPostfix) {
+		const prefix = storedAffix(UPLOAD_PREFIX_KEY, UPLOAD_PREFIX_DEFAULT_KEY);
+		const postfix = storedAffix(UPLOAD_POSTFIX_KEY, UPLOAD_POSTFIX_DEFAULT_KEY);
+		if (prefix === seededPrefix && postfix === seededPostfix) {
 			uploadSeedDeferred = false;
 			return;
 		}
@@ -1371,8 +1381,8 @@
 		}
 		const arrived = uploadSeedDeferred && uploadFeedbackSeq !== uploadSeedDeferredAt;
 		uploadSeedDeferred = false;
-		uploadPrefix = prefix;
-		uploadPostfix = postfix;
+		if (prefix !== seededPrefix) uploadPrefix = seededPrefix = prefix;
+		if (postfix !== seededPostfix) uploadPostfix = seededPostfix = postfix;
 		// Whatever arrived while this seed waited is kept, armed confirm included - see
 		// the note above for why the `exists` shape is the case that decides this.
 		if (!arrived) clearUploadFeedback();
@@ -1386,6 +1396,11 @@
 		// listener down and re-register it on every keystroke, an effect whose own
 		// write feeds its own dependencies.
 		return onUserSettingsChange(() => untrack(seedUploadAffixes));
+	});
+	$effect(() => {
+		return onRemoteSettingsChange((scope) => {
+			if (scope === 'project') untrack(seedUploadAffixes);
+		});
 	});
 	$effect(() => {
 		// The catch-up triggers, read explicitly so the untracked seed still re-runs on
@@ -1561,7 +1576,11 @@
 		// The literal string, EMPTY INCLUDED - see `storedAffix`. Deleting the key on an
 		// empty field would read back as "this project never set one", so the global
 		// default would re-seed it on the next load and undo the clearing.
-		setUi(which === 'prefix' ? DBX_UPLOAD_PREFIX_KEY : DBX_UPLOAD_POSTFIX_KEY, v);
+		if (isStorableAffix(v, uploadNow)) {
+			setUi(which === 'prefix' ? UPLOAD_PREFIX_KEY : UPLOAD_POSTFIX_KEY, v);
+			if (which === 'prefix') seededPrefix = v;
+			else seededPostfix = v;
+		}
 		clearUploadFeedback();
 	}
 

@@ -133,6 +133,20 @@ export function setUserSettingNow(key: string, value: unknown): Promise<void> {
 	return written;
 }
 
+/**
+ * Take the server's values for `keys` (see `ClientStore.applyRemote`) and, when
+ * any changed, notify `onUserSettingsChange` subscribers as a local write does.
+ */
+export function applyRemoteUserSettings(
+	keys: readonly string[],
+	values: Record<string, unknown>,
+	replace = false
+): boolean {
+	const changed = store.applyRemote(keys, values, replace);
+	if (changed) for (const fn of listeners) fn();
+	return changed;
+}
+
 const listeners = new Set<() => void>();
 
 /**

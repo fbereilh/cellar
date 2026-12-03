@@ -64,7 +64,8 @@ function ctx(over: Partial<CommandContext> = {}): CommandContext {
 			newNotebook: noop,
 			consolidateImports: noop,
 			exportModule: noop,
-			openSettings: noop
+			openSettings: noop,
+			openSettingsJson: noop
 		},
 		...over
 	};
