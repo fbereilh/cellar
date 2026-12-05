@@ -2262,12 +2262,22 @@
 			await editCell(id, source);
 			return;
 		}
+		const gen = interruptGeneration;
+		const manualFormat = formatJobs.get(id);
+		if (manualFormat) {
+			await manualFormat;
+			if (interruptGeneration !== gen) return;
+			source = liveSourceOf(id);
+		}
 		if (runningId === id || queued[id] != null || formattingIds.has(id)) return;
 		// Format on run: the formatted code is what runs and what the run route saves.
 		if (getUserSettingFlag(FORMAT_ON_RUN_KEY) && isPythonCodeCell(cell, notebookLanguage)) {
-			const gen = interruptGeneration;
-			source = await formatBeforeRun(id, source);
-			if (interruptGeneration !== gen || runningId === id || queued[id] != null) return;
+			const formatted = await formatBeforeRun(id, source);
+			if (interruptGeneration !== gen || runningId === id || queued[id] != null) {
+				if (formatted !== source) await editCell(id, formatted);
+				return;
+			}
+			source = formatted;
 		}
 		// A CHAT run is deliberately NOT reported to the shell's kernel counters: it
 		// touches no kernel (no session stamp, staleness n/a), and `onRunStart` is
@@ -2581,7 +2591,12 @@
 			: `${said[0].toUpperCase()}${said.slice(1)}, so the module may not include it. Fix the edit and export again.`;
 	}
 
-	async function editCell(id: string, source: string, { keepalive = false }: { keepalive?: boolean } = {}) {
+	async function editCell(id: string, source: string, opts: { keepalive?: boolean } = {}): Promise<void> {
+		await saveCellSource(id, source, opts);
+	}
+
+	/** `editCell` that also reports whether the server saved the edit. */
+	async function saveCellSource(id: string, source: string, { keepalive = false }: { keepalive?: boolean } = {}): Promise<EditCommit> {
 		const cell = findCell(id);
 		if (cell) cell.source = source;
 		const commit = commitCellEdit(id, source, keepalive);
@@ -2590,10 +2605,11 @@
 			if (cellEditCommits.get(id) === commit) cellEditCommits.delete(id);
 		};
 		commit.then(drop, drop);
-		await commit;
+		const outcome = await commit;
 		// The edit stamped `editedAt` server-side, so this cell (and everything that
 		// uses its names) may now be stale — recompute from the server's view.
 		scheduleStaleness();
+		return outcome;
 	}
 
 	/**
@@ -4903,6 +4919,8 @@
 
 	/** Cells whose format request is in flight (drives the per-cell spinner). */
 	let formattingIds = $state<Set<string>>(new Set());
+	/** The in-flight manual format of each cell, so a run requested meanwhile waits for it. */
+	const formatJobs = new Map<string, Promise<void>>();
 	/** True while "Format all" runs. */
 	let formattingAll = $state(false);
 
@@ -4973,6 +4991,16 @@
 			onNotice?.('Nothing to format: only Python code cells are formatted.');
 			return;
 		}
+		const job = formatTargets(targets);
+		for (const id of targets) formatJobs.set(id, job);
+		try {
+			await job;
+		} finally {
+			for (const id of targets) if (formatJobs.get(id) === job) formatJobs.delete(id);
+		}
+	}
+
+	async function formatTargets(targets: readonly string[]) {
 		const items = targets.map((id) => ({ id, source: liveSourceOf(id) }));
 		setFormatting(targets, true);
 		let results: FormatCellResult[];
@@ -4991,8 +5019,12 @@
 			else if (applyFormatResult(r.id, sent.get(r.id) ?? '', r.source)) edits.push({ id: r.id, source: r.source });
 			else refused.push(FORMAT_STALE_REASON);
 		}
-		if (edits.length === 1) await editCell(edits[0].id, edits[0].source);
-		else if (edits.length > 1) {
+		if (edits.length === 1) {
+			if ((await saveCellSource(edits[0].id, edits[0].source)) === 'failed') {
+				onNotice?.(`${formatterName()} formatted this cell, but the server did not save it.`);
+				return;
+			}
+		} else if (edits.length > 1) {
 			const res = await fetch('/api/cells/bulk', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
@@ -5000,10 +5032,14 @@
 			}).catch(() => null);
 			scheduleStaleness();
 			if (!res?.ok) {
-				onNotice?.(
-					`${formatterName()} formatted ${edits.length} cells, but the server did not save them (${res ? `HTTP ${res.status}` : 'no answer'}).`
-				);
-				return;
+				const outcomes = await Promise.all(edits.map((e) => saveCellSource(e.id, e.source)));
+				const failed = outcomes.filter((o) => o === 'failed').length;
+				if (failed) {
+					onNotice?.(
+						`${formatterName()} formatted ${edits.length} cells, but the server did not save ${failed} of them (${res ? `HTTP ${res.status}` : 'no answer'}).`
+					);
+					return;
+				}
 			}
 		}
 		onNotice?.(formatNotice(formatterName(), results.length, edits.length, unchanged, refused));
