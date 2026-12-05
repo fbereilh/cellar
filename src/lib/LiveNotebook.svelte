@@ -2274,10 +2274,13 @@
 		if (getUserSettingFlag(FORMAT_ON_RUN_KEY) && isPythonCodeCell(cell, notebookLanguage)) {
 			const formatted = await formatBeforeRun(id, source);
 			if (interruptGeneration !== gen || runningId === id || queued[id] != null) {
-				if (formatted !== source) await editCell(id, formatted);
+				if (formatted !== source && (await saveCellSource(id, formatted)) === 'failed') {
+					onNotice?.(`${formatterName()} formatted this cell, but the server did not save it.`);
+				}
 				return;
 			}
 			source = formatted;
+			cellApis[id]?.markSaved(source);
 		}
 		// A CHAT run is deliberately NOT reported to the shell's kernel counters: it
 		// touches no kernel (no session stamp, staleness n/a), and `onRunStart` is
@@ -2606,6 +2609,7 @@
 		};
 		commit.then(drop, drop);
 		const outcome = await commit;
+		if (outcome === 'committed') cellApis[id]?.markSaved(source);
 		// The edit stamped `editedAt` server-side, so this cell (and everything that
 		// uses its names) may now be stale — recompute from the server's view.
 		scheduleStaleness();
@@ -5037,6 +5041,7 @@
 				);
 				return;
 			}
+			for (const e of edits) cellApis[e.id]?.markSaved(e.source);
 		}
 		onNotice?.(formatNotice(formatterName(), results.length, edits.length, unchanged, refused));
 	}

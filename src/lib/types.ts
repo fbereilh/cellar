@@ -256,6 +256,8 @@ export interface CellRegisterApi {
 	 * text that was formatted.
 	 */
 	applyFormatted: (expected: string, source: string) => boolean;
+	/** Record `source` as persisted, so it is no longer a pending edit. No-op when the editor holds other text. */
+	markSaved: (source: string) => void;
 	/**
 	 * Persist this cell's pending edit right now (no debounce/blur wait) and
 	 * resolve once the PATCH settles. A no-op (resolved) when nothing is dirty.

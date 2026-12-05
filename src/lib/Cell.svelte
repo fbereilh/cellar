@@ -1502,8 +1502,11 @@
 		}
 		liveSource = src;
 		cell.source = src;
-		savedSource = src;
 		return true;
+	}
+
+	function markSaved(src: string) {
+		if (currentSource() === src) savedSource = src;
 	}
 
 	function loadRemote() {
@@ -1894,6 +1897,7 @@
 			},
 			replaceSource,
 			applyFormatted,
+			markSaved,
 			// Persist a pending edit immediately (Cmd/Ctrl+S). Resolves once the
 			// flushed PATCH settles; a clean cell resolves right away.
 			flush: () => Promise.resolve(flushEdit())
