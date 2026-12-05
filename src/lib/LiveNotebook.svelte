@@ -2269,7 +2269,7 @@
 		let prepared: string | null;
 		try {
 			await prior;
-			prepared = interruptGeneration === gen ? await prepareRun(cell, id, source, gen) : null;
+			prepared = interruptGeneration === gen ? await prepareRun(cell, id, gen) : null;
 		} catch (err) {
 			release();
 			throw err;
@@ -2389,10 +2389,11 @@
 	let runPostOrder: Promise<void> = Promise.resolve();
 
 	/**
-	 * What a code-cell run should send, or null when it must not run: wait for a
-	 * manual format of the cell, then format on run when that is on.
+	 * What a code-cell run should send, or null when it must not run: the cell's
+	 * current text, read after each wait, formatted first when format on run is on.
 	 */
-	async function prepareRun(cell: UICell, id: string, source: string, gen: number): Promise<string | null> {
+	async function prepareRun(cell: UICell, id: string, gen: number): Promise<string | null> {
+		let source = liveSourceOf(id);
 		const manualFormat = formatJobs.get(id);
 		if (manualFormat) {
 			await manualFormat;
