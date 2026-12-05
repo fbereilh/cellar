@@ -2265,8 +2265,9 @@
 		if (runningId === id || queued[id] != null || formattingIds.has(id)) return;
 		// Format on run: the formatted code is what runs and what the run route saves.
 		if (getUserSettingFlag(FORMAT_ON_RUN_KEY) && isPythonCodeCell(cell, notebookLanguage)) {
+			const gen = interruptGeneration;
 			source = await formatBeforeRun(id, source);
-			if (runningId === id || queued[id] != null) return;
+			if (interruptGeneration !== gen || runningId === id || queued[id] != null) return;
 		}
 		// A CHAT run is deliberately NOT reported to the shell's kernel counters: it
 		// touches no kernel (no session stamp, staleness n/a), and `onRunStart` is
@@ -4871,7 +4872,7 @@
 		'extract-code-block-anywhere': () => extractHoveredCodeBlock(),
 		// While typing, the cell being edited; in command mode, the selection. NOT
 		// HANDLED when none of those is a Python code cell, so the key is left alone.
-		'format-cell': (mode) => formatSelection(mode),
+		'format-cell': () => formatSelection(),
 		...Object.fromEntries([1, 2, 3, 4, 5, 6].map((level) => [`heading-${level}`, () => setHeadingLevel(level)]))
 	};
 
@@ -5022,9 +5023,9 @@
 		return text;
 	}
 
-	/** The `format-cell` shortcut: the edited cell, or the command-mode selection. */
-	function formatSelection(mode: KeyMode): boolean {
-		const ids = (mode === 'edit' ? (activeId ? [activeId] : []) : selectionTargets()).filter(isFormattable);
+	/** The `format-cell` shortcut: format the command-mode selection. */
+	function formatSelection(): boolean {
+		const ids = selectionTargets().filter(isFormattable);
 		if (!ids.length) return false;
 		void formatCells(ids);
 		return true;

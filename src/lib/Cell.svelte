@@ -2385,13 +2385,13 @@
 					</button>
 				{/if}
 				{#if isFormattable}
-					<!-- Format the cell's code (⌥/Alt+Shift+F). The spinner replaces the glyph
+					<!-- Format the cell's code (F in command mode). The spinner replaces the glyph
 					     at the same size while the formatter runs, so the row never shifts. -->
 					<button
 						class="btn btn-ghost btn-xs btn-square text-base-content/60 hover:text-base-content/90"
 						onclick={() => onFormat?.(cell.id)}
 						disabled={formatting}
-						title="Format cell (⌥/Alt+Shift+F)"
+						title="Format cell (F in command mode)"
 						aria-label="Format cell"
 						data-testid="format-cell"
 						data-formatting={formatting ? 'true' : undefined}

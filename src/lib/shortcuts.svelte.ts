@@ -448,13 +448,11 @@ export const DEFAULT_SHORTCUTS: Shortcut[] = [
 		description: 'Extract the hovered code block, also while typing in a cell'
 	},
 	{
-		// VS Code's Format Document chord, in both modes: while typing it formats the
-		// cell being edited, and in command mode it formats every selected Python
-		// code cell. On macOS Option changes the character a key types, so the
-		// dispatcher reads a letter under Alt from the physical key (`chordFromEvent`).
+		// Formats every selected Python code cell. A bare command-mode letter, so it
+		// needs no macOS Option-key handling in `chordFromEvent`.
 		id: 'format-cell',
-		keys: ['Alt-Shift-f'],
-		mode: 'global',
+		keys: ['f'],
+		mode: 'command',
 		category: 'Editing',
 		description: 'Format the selected Python code cell(s)'
 	},
@@ -529,17 +527,6 @@ function normKey(key: string): string {
 const SHIFTED_BASE_KEY: Record<string, string> = { Minus: '-' };
 
 /**
- * On macOS Option turns a letter key into another character (Option+Shift+F
- * types `Ï`), so an `Alt-` chord named by its letter could never match. Under
- * Alt the letter comes from the physical key instead, the way the chord names
- * it. Only letters: digits and punctuation keep what the keyboard reports.
- */
-function optionLetter(code: string): string | undefined {
-	const m = /^Key([A-Z])$/.exec(code ?? '');
-	return m ? m[1].toLowerCase() : undefined;
-}
-
-/**
  * The chord a keydown event represents, or null when it carries no real key
  * (a bare modifier press, or an IME composition).
  */
@@ -552,9 +539,7 @@ export function chordFromEvent(e: KeyboardEvent): string | null {
 	if (other) parts.push(isMac ? 'Ctrl' : 'Meta');
 	if (e.altKey) parts.push('Alt');
 	if (e.shiftKey) parts.push('Shift');
-	const base =
-		(e.shiftKey && (mod || other || e.altKey) ? SHIFTED_BASE_KEY[e.code] : undefined) ??
-		(isMac && e.altKey ? optionLetter(e.code) : undefined);
+	const base = e.shiftKey && (mod || other || e.altKey) ? SHIFTED_BASE_KEY[e.code] : undefined;
 	parts.push(base ?? normKey(e.key));
 	return parts.join('-');
 }

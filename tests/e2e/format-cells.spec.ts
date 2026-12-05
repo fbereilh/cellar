@@ -157,11 +157,11 @@ test('Format all formats every Python code cell and skips the rest', async ({ pa
 	);
 });
 
-test('Alt+Shift+F formats the selected cell', async ({ page }) => {
+test('F in command mode formats the selected cell', async ({ page }) => {
 	await openNotebook(page, NB.shortcut);
 	await cell(page, 'c0').locator('.cm-content, [data-testid="static-code"]').first().click();
 	await page.keyboard.press('Escape');
-	await page.keyboard.press('Alt+Shift+KeyF');
+	await page.keyboard.press('f');
 	await expect.poll(() => sourceOnDisk(NB.shortcut, 'c0'), { timeout: 30_000 }).toBe('y = 1');
 });
 

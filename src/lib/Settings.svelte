@@ -784,7 +784,7 @@
 					</label>
 					<p class="mt-1 text-xs text-base-content/50">
 						Formats Python code cells from the Format button, the toolbar or
-						<span class="font-mono">⌥/Alt+Shift+F</span>. Cellar installs the formatter in its own
+						<span class="font-mono">F</span> in command mode. Cellar installs the formatter in its own
 						environment on first use, so your project needs nothing. It reads your project's config,
 						such as <span class="font-mono">[tool.black]</span> or <span class="font-mono">[tool.ruff]</span>
 						in <span class="font-mono">pyproject.toml</span>.
