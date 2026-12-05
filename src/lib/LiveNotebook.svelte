@@ -5032,14 +5032,10 @@
 			}).catch(() => null);
 			scheduleStaleness();
 			if (!res?.ok) {
-				const outcomes = await Promise.all(edits.map((e) => saveCellSource(e.id, e.source)));
-				const failed = outcomes.filter((o) => o === 'failed').length;
-				if (failed) {
-					onNotice?.(
-						`${formatterName()} formatted ${edits.length} cells, but the server did not save ${failed} of them (${res ? `HTTP ${res.status}` : 'no answer'}).`
-					);
-					return;
-				}
+				onNotice?.(
+					`${formatterName()} formatted ${edits.length} cells, but the server did not save them (${res ? `HTTP ${res.status}` : 'no answer'}).`
+				);
+				return;
 			}
 		}
 		onNotice?.(formatNotice(formatterName(), results.length, edits.length, unchanged, refused));
