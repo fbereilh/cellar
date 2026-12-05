@@ -2281,7 +2281,7 @@
 				return;
 			}
 			if (formatted !== source) unsavedFormats.add(id);
-			source = formatted;
+			source = liveSourceOf(id);
 		}
 		// A CHAT run is deliberately NOT reported to the shell's kernel counters: it
 		// touches no kernel (no session stamp, staleness n/a), and `onRunStart` is
