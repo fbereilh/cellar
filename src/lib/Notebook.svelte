@@ -114,6 +114,10 @@
 		onClear: (id: string) => void;
 		/** Clear every cell's outputs — the same action as the palette's "Clear all outputs". */
 		onClearAll?: () => void;
+		/** Format one Python code cell. */
+		onFormat?: (id: string) => void;
+		/** Cells whose format request is in flight. */
+		formattingIds?: ReadonlySet<string>;
 		/**
 		 * Sweep this notebook's module-level imports into its pinned imports cell and
 		 * run it — the same action as the palette's "Consolidate imports". The shell
@@ -348,6 +352,8 @@
 		onRestart,
 		onClear,
 		onClearAll,
+		onFormat,
+		formattingIds = new Set<string>(),
 		onConsolidateImports,
 		consolidating = false,
 		onDelete,
@@ -1342,6 +1348,8 @@
 				onRunAbove={onRunAbove}
 				onInterrupt={onInterrupt}
 				onClear={onClear}
+				onFormat={onFormat}
+				formatting={formattingIds.has(cell.id)}
 				onDelete={onDelete}
 				onMove={onMove}
 				onEdit={onEdit}

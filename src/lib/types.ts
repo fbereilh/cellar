@@ -152,6 +152,8 @@ export interface NotebookApiHandle {
 	runAbove: () => void;
 	runBelow: () => void;
 	runStale: () => void;
+	/** Format every Python code cell with the user's formatter. */
+	formatAll: () => Promise<void>;
 	/** Regenerate the nbdev-style `.py` module now (manual "Export to .py"). */
 	exportPy: () => Promise<ExportPyResult | null>;
 	/** Toggle the notebook-wide "hide all code inputs" (report view) default. */
@@ -185,9 +187,10 @@ export interface NotebookApiHandle {
 	/**
 	 * Flush every cell's pending (not-yet-autosaved) edit and let the normal
 	 * PATCH persistence write the notebook now. Resolves once the flushed edits
-	 * are persisted — the Cmd/Ctrl+S save path.
+	 * are persisted — the Cmd/Ctrl+S save path. False when the server did not
+	 * save a formatted cell.
 	 */
-	save: () => Promise<void>;
+	save: () => Promise<boolean>;
 }
 
 /**
@@ -248,6 +251,14 @@ export interface CellRegisterApi {
 	cursorOffset: () => number;
 	/** Replace the editor doc through the remote-apply path (caller persists). */
 	replaceSource: (source: string) => void;
+	/**
+	 * Apply a formatter's result as one undoable edit (caller persists). Applies
+	 * nothing and returns false when the editor no longer holds `expected`, the
+	 * text that was formatted.
+	 */
+	applyFormatted: (expected: string, source: string) => boolean;
+	/** Record `source` as persisted, so it is no longer a pending edit. No-op when the editor holds other text. */
+	markSaved: (source: string) => void;
 	/**
 	 * Persist this cell's pending edit right now (no debounce/blur wait) and
 	 * resolve once the PATCH settles. A no-op (resolved) when nothing is dirty.

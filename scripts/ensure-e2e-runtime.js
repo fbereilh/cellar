@@ -23,11 +23,15 @@
  * interpreter and the marker are both already there, so a restored cache costs
  * two `existsSync` calls.
  */
-import { ensureHostEnv } from '../src/lib/server/venv.js';
+import { ensureFormatter, ensureHostEnv } from '../src/lib/server/venv.js';
 
 try {
 	const { hostVenv, created } = await ensureHostEnv({ stdio: 'inherit' });
 	console.log(`[cellar] host venv ${created ? 'created' : 'already present'}: ${hostVenv}`);
+	// The formatter specs format real cells with black. Cellar installs it on first
+	// use, but on a cold runner that install would land inside one spec's timeout.
+	const { bin, installed } = await ensureFormatter('black', { stdio: 'inherit' });
+	console.log(`[cellar] black ${installed ? 'installed' : 'already present'}: ${bin}`);
 } catch (err) {
 	// Fail loudly and immediately. Left to the lazy path this surfaces much later
 	// as ~90 fully-skipped spec files and a green run, which is the exact outcome

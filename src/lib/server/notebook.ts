@@ -2518,33 +2518,84 @@ export function deleteCell(id: string, nb?: string | null, originId?: string | n
 export function setSource(id: string, source: string, nb?: string | null, originId?: string | null): void {
 	const doc = docFor(nb);
 	const cell = find(doc, id);
-	if (cell && cell.source !== source) {
-		const prevSource = cell.source;
-		cell.source = source;
-		// Runtime-only edit stamp for the staleness rule ($lib/staleness.js): a cell
-		// (and everything downstream of it) is stale once its source changes after it
-		// last ran. Stripped from disk by clean.js like `lastRun`, so an edit never
-		// dirties the .ipynb. Set BEFORE persist so it rides the same in-memory doc.
-		cell.metadata = cell.metadata ?? {};
-		cell.metadata.cellar = cell.metadata.cellar ?? {};
-		const now = Date.now();
-		cell.metadata.cellar.editedAt = now;
-		// …and the per-NAME refinement of that stamp for module-level import bindings.
-		// `editedAt` alone makes an imports-cell edit stale every cell below it (it
-		// defines a name almost all of them use); folding the new source against the
-		// cell's last known-good baseline records WHICH names actually moved, so
-		// staleness can transmit only along the edges that carry one. Same runtime-only
-		// contract as `editedAt`. Cheap (a tokenizer pass over one cell). `prevSource`
-		// only ever SEEDS a baseline the cell does not have yet - a mid-edit snapshot is
-		// never compared against, see `foldImportChange`.
-		setImportBindings(
-			cell.metadata.cellar,
-			foldImportChange(prevSource, source, cell.metadata.cellar.importBindings, now),
-			latestConsumeAt(doc)
-		);
+	if (!cell) return;
+	const prevSource = cell.source;
+	const prevMetadata = structuredClone(cell.metadata);
+	if (!applySource(doc, cell, source)) return;
+	try {
 		persist(doc);
-		emit(doc, 'cell:edited', { cellId: id, source }, originId);
+	} catch (err) {
+		cell.source = prevSource;
+		cell.metadata = prevMetadata;
+		throw err;
 	}
+	emit(doc, 'cell:edited', { cellId: id, source }, originId);
+}
+
+/**
+ * Set the source of several cells in ONE document write - the bulk twin of
+ * `setSource`, used by "Format all cells". Each changed cell still emits its own
+ * ordinary `cell:edited`, so every open tab applies an event it already knows.
+ * Returns the ids that changed. An unknown id is skipped.
+ */
+export function setSources(
+	edits: readonly { id: string; source: string }[],
+	nb?: string | null,
+	originId?: string | null
+): string[] {
+	const doc = docFor(nb);
+	const changed: { id: string; source: string }[] = [];
+	const before: { cell: Cell; source: string; metadata: Cell['metadata'] }[] = [];
+	for (const { id, source } of edits) {
+		const cell = find(doc, id);
+		if (!cell) continue;
+		const prev = { cell, source: cell.source, metadata: structuredClone(cell.metadata) };
+		if (applySource(doc, cell, source)) {
+			before.push(prev);
+			changed.push({ id, source });
+		}
+	}
+	if (!changed.length) return [];
+	try {
+		persist(doc);
+	} catch (err) {
+		for (const { cell, source, metadata } of before) {
+			cell.source = source;
+			cell.metadata = metadata;
+		}
+		throw err;
+	}
+	for (const { id, source } of changed) emit(doc, 'cell:edited', { cellId: id, source }, originId);
+	return changed.map((c) => c.id);
+}
+
+/** Write `source` into `cell` with its runtime edit stamps. False when it was already that. */
+function applySource(doc: NotebookDoc, cell: Cell, source: string): boolean {
+	if (cell.source === source) return false;
+	const prevSource = cell.source;
+	cell.source = source;
+	// Runtime-only edit stamp for the staleness rule ($lib/staleness.js): a cell
+	// (and everything downstream of it) is stale once its source changes after it
+	// last ran. Stripped from disk by clean.js like `lastRun`, so an edit never
+	// dirties the .ipynb. Set BEFORE persist so it rides the same in-memory doc.
+	cell.metadata = cell.metadata ?? {};
+	cell.metadata.cellar = cell.metadata.cellar ?? {};
+	const now = Date.now();
+	cell.metadata.cellar.editedAt = now;
+	// …and the per-NAME refinement of that stamp for module-level import bindings.
+	// `editedAt` alone makes an imports-cell edit stale every cell below it (it
+	// defines a name almost all of them use); folding the new source against the
+	// cell's last known-good baseline records WHICH names actually moved, so
+	// staleness can transmit only along the edges that carry one. Same runtime-only
+	// contract as `editedAt`. Cheap (a tokenizer pass over one cell). `prevSource`
+	// only ever SEEDS a baseline the cell does not have yet - a mid-edit snapshot is
+	// never compared against, see `foldImportChange`.
+	setImportBindings(
+		cell.metadata.cellar,
+		foldImportChange(prevSource, source, cell.metadata.cellar.importBindings, now),
+		latestConsumeAt(doc)
+	);
+	return true;
 }
 
 export function setOutputs(id: string, outputs: CellOutput[], nb?: string | null): void {

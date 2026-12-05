@@ -9,6 +9,7 @@
 	import { clampMoveIndex, isImportsCell, IMPORTS_ROLE } from '$lib/importsRole';
 	import {
 		isChatCell,
+		isPythonCodeCell,
 		isLogicalCellType,
 		isNotebookLanguage,
 		languageTagFor,
@@ -86,6 +87,14 @@
 	import type { Folding } from '$lib/headings';
 	import type { StalenessMap } from '$lib/staleness';
 	import { chatSkipNotice, runTargets, runTargetsAbove, type RunTargets } from '$lib/runTargets';
+	import { getUserSettingFlag, getUserSettingText } from '$lib/userSettings';
+	import {
+		FORMAT_ON_RUN_KEY,
+		FORMATTER_KEY,
+		formatterLabel,
+		normalizeFormatter,
+		type FormatCellResult
+	} from '$lib/formatSettings';
 	import type { ClipboardCell } from '$lib/cellClipboard';
 
 	interface Props {
@@ -703,7 +712,7 @@
 	// action the modal keyboard runs for a registry shortcut id, so the palette and
 	// the keyboard share one handler and cannot diverge.
 	$effect(() => {
-		onRegisterApi?.(path, { insertAndRunCode, dispatch: dispatchCommand, runAll, clearAll, runAbove, runBelow, runStale, exportPy, toggleHideAllCode, save, revealRunning, jumpToCell, focusRoot, cancelQueuedRuns });
+		onRegisterApi?.(path, { insertAndRunCode, dispatch: dispatchCommand, runAll, clearAll, runAbove, runBelow, runStale, formatAll, exportPy, toggleHideAllCode, save, revealRunning, jumpToCell, focusRoot, cancelQueuedRuns });
 		return () => onRegisterApi?.(path, null);
 	});
 	$effect(() => {
@@ -2253,7 +2262,23 @@
 			await editCell(id, source);
 			return;
 		}
-		if (runningId === id || queued[id] != null) return;
+		const gen = interruptGeneration;
+		const prior = runPostOrder;
+		let release!: () => void;
+		runPostOrder = new Promise<void>((r) => (release = r));
+		let prepared: string | null;
+		try {
+			await prior;
+			prepared = interruptGeneration === gen ? await prepareRun(cell, id, gen) : null;
+		} catch (err) {
+			release();
+			throw err;
+		}
+		if (prepared === null) {
+			release();
+			return;
+		}
+		source = prepared;
 		// A CHAT run is deliberately NOT reported to the shell's kernel counters: it
 		// touches no kernel (no session stamp, staleness n/a), and `onRunStart` is
 		// what makes the navbar badge assert a live BUSY kernel and optimistically
@@ -2274,12 +2299,16 @@
 		const controller = new AbortController();
 		runControllers.set(id, controller);
 		try {
-			const res = await fetch(`/api/cells/${id}/run`, {
+			const pending = fetch(`/api/cells/${id}/run`, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({ source, nb: path, originId }),
 				signal: controller.signal
 			});
+			release();
+			const res = await pending;
+			if (res.ok) markSourceSaved(id, source);
+			else if (unsavedFormats.has(id)) onNotice?.(`${formatterName()} formatted this cell, but the server did not save it.`);
 			const reader = res.body!.getReader();
 			const decoder = new TextDecoder();
 			let buf = '';
@@ -2344,6 +2373,7 @@
 				cell.outputs = [{ output_type: 'error', ename: 'CellarError', evalue: String(err), traceback: [String(err)] }];
 			}
 		} finally {
+			release();
 			runControllers.delete(id);
 			// Only a run WE actually started may clear the spinner: a request the server
 			// answered `run:duplicate` was refused precisely because that cell is running
@@ -2353,6 +2383,38 @@
 			if (kernelRun) onRunEnd?.();
 			scheduleStaleness(); // this cell (and its dependents) may have changed staleness
 		}
+	}
+
+	/** Resolves once the latest requested run has sent its POST, so runs reach the server in request order. */
+	let runPostOrder: Promise<void> = Promise.resolve();
+
+	/**
+	 * What a code-cell run should send, or null when it must not run: the cell's
+	 * current text, read after each wait, formatted first when format on run is on.
+	 */
+	async function prepareRun(cell: UICell, id: string, gen: number): Promise<string | null> {
+		let source = liveSourceOf(id);
+		const manualFormat = formatJobs.get(id);
+		if (manualFormat) {
+			await manualFormat;
+			if (interruptGeneration !== gen) return null;
+			source = liveSourceOf(id);
+		}
+		if (runningId === id || queued[id] != null || formattingIds.has(id)) return null;
+		// Format on run: the formatted code is what runs and what the run route saves.
+		if (getUserSettingFlag(FORMAT_ON_RUN_KEY) && isPythonCodeCell(cell, notebookLanguage)) {
+			const formatted = await formatBeforeRun(id, source);
+			if (interruptGeneration !== gen || runningId === id || queued[id] != null) {
+				if (formatted !== source && (await saveCellSource(id, formatted)) === 'failed') {
+					unsavedFormats.add(id);
+					onNotice?.(`${formatterName()} formatted this cell, but the server did not save it.`);
+				}
+				return null;
+			}
+			if (formatted !== source) unsavedFormats.add(id);
+			source = liveSourceOf(id);
+		}
+		return source;
 	}
 
 	/**
@@ -2470,8 +2532,19 @@
 	 * flushed PATCHes so the caller's "Saved" confirmation means persisted. A cell
 	 * with nothing dirty flushes to a resolved no-op.
 	 */
-	async function save() {
+	async function save(): Promise<boolean> {
 		await Promise.all(Object.values(cellApis).map((a) => a.flush?.() ?? Promise.resolve()));
+		for (const id of unsavedFormats) if (!findCell(id)) unsavedFormats.delete(id);
+		const outcomes = await Promise.all([...unsavedFormats].map((id) => saveCellSource(id, liveSourceOf(id))));
+		const failed = outcomes.filter((o) => o === 'failed').length;
+		if (failed) onNotice?.(`The server did not save ${failed} formatted cell${failed === 1 ? '' : 's'}.`);
+		return failed === 0;
+	}
+
+	/** A save of `source` succeeded: the cell is no longer unsaved, if it still holds that text. */
+	function markSourceSaved(id: string, source: string) {
+		if (liveSourceOf(id) === source) unsavedFormats.delete(id);
+		cellApis[id]?.markSaved(source);
 	}
 
 	/**
@@ -2566,7 +2639,12 @@
 			: `${said[0].toUpperCase()}${said.slice(1)}, so the module may not include it. Fix the edit and export again.`;
 	}
 
-	async function editCell(id: string, source: string, { keepalive = false }: { keepalive?: boolean } = {}) {
+	async function editCell(id: string, source: string, opts: { keepalive?: boolean } = {}): Promise<void> {
+		await saveCellSource(id, source, opts);
+	}
+
+	/** `editCell` that also reports whether the server saved the edit. */
+	async function saveCellSource(id: string, source: string, { keepalive = false }: { keepalive?: boolean } = {}): Promise<EditCommit> {
 		const cell = findCell(id);
 		if (cell) cell.source = source;
 		const commit = commitCellEdit(id, source, keepalive);
@@ -2575,10 +2653,12 @@
 			if (cellEditCommits.get(id) === commit) cellEditCommits.delete(id);
 		};
 		commit.then(drop, drop);
-		await commit;
+		const outcome = await commit;
+		if (outcome === 'committed') markSourceSaved(id, source);
 		// The edit stamped `editedAt` server-side, so this cell (and everything that
 		// uses its names) may now be stale — recompute from the server's view.
 		scheduleStaleness();
+		return outcome;
 	}
 
 	/**
@@ -4855,6 +4935,9 @@
 		// Firefox user - whose Ctrl+Shift+E the browser keeps - hovers and presses `e`.
 		'extract-code-block': () => extractHoveredCodeBlock(),
 		'extract-code-block-anywhere': () => extractHoveredCodeBlock(),
+		// While typing, the cell being edited; in command mode, the selection. NOT
+		// HANDLED when none of those is a Python code cell, so the key is left alone.
+		'format-cell': () => formatSelection(),
 		...Object.fromEntries([1, 2, 3, 4, 5, 6].map((level) => [`heading-${level}`, () => setHeadingLevel(level)]))
 	};
 
@@ -4874,6 +4957,200 @@
 	// the top-of-notebook button and the palette "Run all cells" call this.
 	function runAll() {
 		runSelection(runTargets(cells));
+	}
+
+	// ---- Formatting ---------------------------------------------------------
+	// The formatter runs on the server (`/api/cells/format`, black by default, ruff
+	// by choice), which writes nothing: this side applies each result as ONE
+	// undoable editor edit (`applyFormatted`) and saves it through the ordinary
+	// edit path. A result is applied only while the cell still holds the text that
+	// was formatted, so typing during a format is never overwritten.
+
+	/** Cells whose format request is in flight (drives the per-cell spinner). */
+	let formattingIds = $state<Set<string>>(new Set());
+	/** The in-flight manual format of each cell, so a run requested meanwhile waits for it. */
+	const formatJobs = new Map<string, Promise<void>>();
+	/** Cells holding an applied format result that the server did not save. Cmd/Ctrl+S saves them again. */
+	const unsavedFormats = new Set<string>();
+	/** True while "Format all" runs. */
+	let formattingAll = $state(false);
+
+	/** The reason a stale result is not applied. */
+	const FORMAT_STALE_REASON = 'the cell changed while the formatter ran. Format it again';
+
+	function isFormattable(id: string | null | undefined): boolean {
+		const cell = id ? findCell(id) : null;
+		return !!cell && isPythonCodeCell(cell, notebookLanguage);
+	}
+
+	function liveSourceOf(id: string): string {
+		return cellApis[id]?.currentSource?.() ?? findCell(id)?.source ?? '';
+	}
+
+	function setFormatting(ids: readonly string[], on: boolean) {
+		const next = new Set(formattingIds);
+		for (const id of ids) {
+			if (on) next.add(id);
+			else next.delete(id);
+		}
+		formattingIds = next;
+	}
+
+	/** POST the cells to the formatter. A failed request refuses every cell with its reason. */
+	async function requestFormat(items: { id: string; source: string }[]): Promise<FormatCellResult[]> {
+		try {
+			const res = await fetch('/api/cells/format', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ nb: path, cells: items })
+			});
+			const body = await res.json().catch(() => null);
+			if (res.ok && Array.isArray(body?.results)) return body.results as FormatCellResult[];
+			const reason = `the format request failed (HTTP ${res.status})`;
+			return items.map((c) => ({ id: c.id, status: 'refused', reason }));
+		} catch (err) {
+			const reason = `the format request failed: ${String(err)}`;
+			return items.map((c) => ({ id: c.id, status: 'refused', reason }));
+		}
+	}
+
+	/**
+	 * Put a formatted source into cell `id` as one undoable edit. False when the
+	 * cell no longer holds `expected`, the text that was formatted. With no
+	 * mounted editor (windowing), the model is written directly; the caller saves.
+	 */
+	function applyFormatResult(id: string, expected: string, source: string): boolean {
+		const api = cellApis[id];
+		if (api) return api.applyFormatted(expected, source);
+		const cell = findCell(id);
+		if (!cell || cell.source !== expected) return false;
+		cell.source = source;
+		return true;
+	}
+
+	function formatterName(): string {
+		return formatterLabel(normalizeFormatter(getUserSettingText(FORMATTER_KEY)));
+	}
+
+	/**
+	 * Format the given cells (the non-Python ones are skipped), apply every result,
+	 * save the changed cells in one write, and say what happened.
+	 */
+	async function formatCells(ids: readonly string[]) {
+		const formattable = ids.filter(isFormattable);
+		if (!formattable.length) {
+			onNotice?.('Nothing to format: only Python code cells are formatted.');
+			return;
+		}
+		const targets = formattable.filter((id) => !formattingIds.has(id));
+		if (!targets.length) return;
+		const job = formatTargets(targets);
+		for (const id of targets) formatJobs.set(id, job);
+		try {
+			await job;
+		} finally {
+			for (const id of targets) if (formatJobs.get(id) === job) formatJobs.delete(id);
+		}
+	}
+
+	async function formatTargets(targets: readonly string[]) {
+		const items = targets.map((id) => ({ id, source: liveSourceOf(id) }));
+		setFormatting(targets, true);
+		let results: FormatCellResult[];
+		try {
+			results = await requestFormat(items);
+		} finally {
+			setFormatting(targets, false);
+		}
+		const sent = new Map(items.map((c) => [c.id, c.source]));
+		const edits: { id: string; source: string }[] = [];
+		const refused: string[] = [];
+		let unchanged = 0;
+		for (const r of results) {
+			if (r.status === 'unchanged') unchanged += 1;
+			else if (r.status === 'refused') refused.push(r.reason);
+			else if (applyFormatResult(r.id, sent.get(r.id) ?? '', r.source)) edits.push({ id: r.id, source: r.source });
+			else refused.push(FORMAT_STALE_REASON);
+		}
+		if (edits.length === 1) {
+			if ((await saveCellSource(edits[0].id, edits[0].source)) === 'failed') {
+				unsavedFormats.add(edits[0].id);
+				onNotice?.(`${formatterName()} formatted this cell, but the server did not save it.`);
+				return;
+			}
+		} else if (edits.length > 1) {
+			const res = await fetch('/api/cells/bulk', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ op: 'source', edits, nb: path, originId })
+			}).catch(() => null);
+			scheduleStaleness();
+			if (!res?.ok) {
+				for (const e of edits) unsavedFormats.add(e.id);
+				onNotice?.(
+					`${formatterName()} formatted ${edits.length} cells, but the server did not save them (${res ? `HTTP ${res.status}` : 'no answer'}).`
+				);
+				return;
+			}
+			for (const e of edits) markSourceSaved(e.id, e.source);
+		}
+		onNotice?.(formatNotice(formatterName(), results.length, edits.length, unchanged, refused));
+	}
+
+	/** What a format did, in one line. */
+	function formatNotice(tool: string, total: number, formatted: number, unchanged: number, refused: string[]): string {
+		if (total === 1) {
+			if (refused.length) return `${tool} did not format this cell: ${refused[0]}.`;
+			return formatted ? `${tool} formatted this cell.` : `${tool} made no changes to this cell.`;
+		}
+		const cells = (n: number) => `${n} cell${n === 1 ? '' : 's'}`;
+		const parts = [`${tool} formatted ${cells(formatted)}`];
+		if (unchanged) parts.push(`${cells(unchanged)} needed no changes`);
+		let text = `${parts.join(', ')}.`;
+		if (refused.length) text += ` ${cells(refused.length)} not formatted - ${refused[0]}.`;
+		return text;
+	}
+
+	/** The `format-cell` shortcut: format the command-mode selection. */
+	function formatSelection(): boolean {
+		const ids = selectionTargets().filter(isFormattable);
+		if (!ids.length) return false;
+		void formatCells(ids);
+		return true;
+	}
+
+	/** Format every Python code cell - the navbar menu's and the palette's "Format all cells". */
+	async function formatAll() {
+		if (formattingAll) return;
+		formattingAll = true;
+		try {
+			await formatCells(cells.filter((c) => isPythonCodeCell(c, notebookLanguage)).map((c) => c.id));
+		} finally {
+			formattingAll = false;
+		}
+	}
+
+	/**
+	 * Format on run: format `source` right before cell `id` runs, and return what
+	 * should run. On success that is the formatted code, already in the editor as
+	 * one undoable edit (the run route saves it). When formatting fails, the cell
+	 * runs its code unformatted and a notice says why.
+	 */
+	async function formatBeforeRun(id: string, source: string): Promise<string> {
+		setFormatting([id], true);
+		let result: FormatCellResult;
+		try {
+			[result] = await requestFormat([{ id, source }]);
+		} finally {
+			setFormatting([id], false);
+		}
+		if (result?.status === 'formatted') {
+			if (applyFormatResult(id, source, result.source)) return result.source;
+			onNotice?.(`Formatting skipped, the cell ran unformatted: ${FORMAT_STALE_REASON}.`);
+		} else if (result?.status === 'refused') {
+			onNotice?.(`Formatting skipped, the cell ran unformatted: ${result.reason}.`);
+		}
+		return source;
 	}
 
 	// Clear every cell's outputs. Palette "Clear all outputs" and the top toolbar's
@@ -5043,6 +5320,8 @@
 			{onExportModule}
 			onClear={clearCell}
 			onClearAll={clearAll}
+			onFormat={(id: string) => formatCells([id])}
+			{formattingIds}
 			onConsolidateImports={onConsolidateImports}
 			consolidating={consolidating}
 			onDelete={deleteCell}

@@ -23,6 +23,7 @@ import {
 	CUSTOM_INSTRUCTIONS_SHARED_KEY
 } from '$lib/customInstructions';
 import { isStorableAffix } from '$lib/databricksUploadName';
+import { FORMAT_ON_RUN_KEY, FORMATTER_DEFAULT, FORMATTER_KEY, FORMATTERS } from '$lib/formatSettings';
 import { WORKTREE_AGENT_CONFIG_KEY } from '$lib/notebookRoot';
 import { TREE_AUTO_REVEAL_KEY } from '$lib/treeExpansion';
 import { UPLOAD_POSTFIX_DEFAULT_KEY, UPLOAD_POSTFIX_KEY, UPLOAD_PREFIX_DEFAULT_KEY, UPLOAD_PREFIX_KEY } from '$lib/uploadDefaults';
@@ -85,6 +86,21 @@ export const SETTINGS: readonly SettingDef[] = [
 		check: affixCheck,
 		default: 'none',
 		description: 'Default Databricks upload name postfix for projects without their own. Date tokens such as {YYYY} are expanded.'
+	},
+	{
+		key: FORMATTER_KEY,
+		scope: 'user',
+		type: 'string',
+		values: FORMATTERS.map((f) => f.id),
+		default: JSON.stringify(FORMATTER_DEFAULT),
+		description: 'The formatter for Python code cells. Cellar installs it in its own environment, and it reads the project’s own config.'
+	},
+	{
+		key: FORMAT_ON_RUN_KEY,
+		scope: 'user',
+		type: 'boolean',
+		default: 'false',
+		description: 'Format a Python code cell right before it runs.'
 	},
 	{
 		key: CHAT_MODEL_KEY,
