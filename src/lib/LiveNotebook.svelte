@@ -5031,7 +5031,7 @@
 		return true;
 	}
 
-	/** Format every Python code cell - the toolbar's Format button and the palette's "Format all cells". */
+	/** Format every Python code cell - the navbar menu's and the palette's "Format all cells". */
 	async function formatAll() {
 		if (formattingAll) return;
 		formattingAll = true;
@@ -5233,9 +5233,7 @@
 			onClear={clearCell}
 			onClearAll={clearAll}
 			onFormat={(id: string) => formatCells([id])}
-			onFormatAll={formatAll}
 			{formattingIds}
-			{formattingAll}
 			onConsolidateImports={onConsolidateImports}
 			consolidating={consolidating}
 			onDelete={deleteCell}

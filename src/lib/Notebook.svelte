@@ -5,7 +5,6 @@
 	import {
 		offersCellType,
 		isNotebookLanguage,
-		isPythonCodeCell,
 		NOTEBOOK_LANGUAGES,
 		NOTEBOOK_LANGUAGE_LABELS,
 		type NotebookLanguage
@@ -117,12 +116,8 @@
 		onClearAll?: () => void;
 		/** Format one Python code cell. */
 		onFormat?: (id: string) => void;
-		/** Format every Python code cell — the same action as the palette's "Format all cells". */
-		onFormatAll?: () => void;
 		/** Cells whose format request is in flight. */
 		formattingIds?: ReadonlySet<string>;
-		/** True while a "Format all" request is in flight. */
-		formattingAll?: boolean;
 		/**
 		 * Sweep this notebook's module-level imports into its pinned imports cell and
 		 * run it — the same action as the palette's "Consolidate imports". The shell
@@ -358,9 +353,7 @@
 		onClear,
 		onClearAll,
 		onFormat,
-		onFormatAll,
 		formattingIds = new Set<string>(),
-		formattingAll = false,
 		onConsolidateImports,
 		consolidating = false,
 		onDelete,
@@ -949,9 +942,6 @@
 	}
 	// Whether the notebook has any runnable (code) cell — gates the "Run all" button.
 	const hasCodeCell = $derived(cells.some((c) => c.cell_type === 'code'));
-	// Whether the notebook holds a Python code cell - the only cell a formatter
-	// takes. A Mojo or Rust notebook has none, so its toolbar has no Format button.
-	const hasPythonCodeCell = $derived(cells.some((c) => isPythonCodeCell(c, notebookLanguage)));
 	// Whether THIS notebook's kernel is executing or has work waiting — gates
 	// "Interrupt". Read off the same per-notebook `runningId`/`queued` the cells
 	// render their running/queued affordances from (never a global run counter:
@@ -1510,27 +1500,6 @@
 				</svg>
 				<span class="@max-[54rem]:hidden">Clear all outputs</span>
 			</button>
-			<!-- Format every Python code cell with the user's formatter - the palette's
-			     "Format all cells". Absent on a notebook with no Python code cell (a Mojo
-			     or Rust notebook), where it could only ever do nothing. Icon only, with
-			     the tooltip and accessible name, because a word here wraps the bar onto
-			     a second row at an ordinary width with the sidebar open. -->
-			{#if hasPythonCodeCell}
-				<button
-					class="btn btn-ghost btn-sm btn-square"
-					onclick={() => onFormatAll?.()}
-					disabled={formattingAll}
-					title="Format all cells - every Python code cell"
-					aria-label="Format all cells"
-					data-testid="format-all"
-				>
-					{#if formattingAll}
-						<span class="loading loading-spinner loading-xs"></span>
-					{:else}
-						<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72" /><path d="m14 7 3 3" /><path d="M5 6v4" /><path d="M19 14v4" /><path d="M10 2v2" /><path d="M7 8H3" /><path d="M21 16h-4" /><path d="M11 3H9" /></svg>
-					{/if}
-				</button>
-			{/if}
 			<!-- HIDDEN outright on a Mojo notebook, not disabled: the sweep lifts
 			     top-level PYTHON imports into the Python-kernel imports cell, and a Mojo
 			     notebook has neither - `planConsolidate` asks the same

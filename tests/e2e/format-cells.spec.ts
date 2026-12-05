@@ -64,14 +64,18 @@ function sourceOnDisk(file: string, id: string): string {
 	return Array.isArray(cell?.source) ? cell.source.join('') : (cell?.source ?? '');
 }
 
+/**
+ * Cell `id` of the notebook on screen. Cell ids repeat across notebooks, and the
+ * tab session keeps earlier tests' notebooks open in hidden panes.
+ */
 function cell(page: Page, id: string) {
-	return page.locator(`[data-cell-id="${id}"]`);
+	return page.locator(`[data-cell-id="${id}"]`).filter({ visible: true });
 }
 
 async function openNotebook(page: Page, file: string): Promise<void> {
 	await page.goto(baseURL);
 	await page.getByTestId('tree-file').filter({ hasText: file }).first().click();
-	await expect(page.getByTestId('notebook-toolbar')).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByTestId('notebook-toolbar').filter({ visible: true })).toBeVisible({ timeout: 30_000 });
 	await expect(cell(page, 'c0')).toBeVisible({ timeout: 30_000 });
 }
 
@@ -147,6 +151,7 @@ test('a cell black cannot parse is left unchanged, with the reason', async ({ pa
 
 test('Format all formats every Python code cell and skips the rest', async ({ page }) => {
 	await openNotebook(page, NB.all);
+	await page.getByTestId('app-menu').click();
 	await page.getByTestId('format-all').click();
 	await expect.poll(() => sourceOnDisk(NB.all, 'c0'), { timeout: 30_000 }).toBe('a = 1');
 	expect(sourceOnDisk(NB.all, 'c2')).toBe('c = [1, 2, 3]');
@@ -190,8 +195,9 @@ test('format on run runs the formatted code, and runs a refused cell unformatted
 	expect(sourceOnDisk(NB.onRun, 'c1')).toBe(BROKEN);
 });
 
-test('a Mojo notebook offers no Format button', async ({ page }) => {
+test('a Mojo notebook offers no Format button and cannot Format all', async ({ page }) => {
 	await openNotebook(page, NB.mojo);
-	await expect(page.getByTestId('format-all')).toHaveCount(0);
+	await page.getByTestId('app-menu').click();
+	await expect(page.getByTestId('format-all')).toBeDisabled();
 	await expect(cell(page, 'c0').getByTestId('format-cell')).toHaveCount(0);
 });
