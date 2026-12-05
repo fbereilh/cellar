@@ -1770,8 +1770,11 @@
 		// Dev-only debug handle; `cellarViews` is not a standard Window property.
 		if (import.meta.env.DEV) ((window as any).cellarViews ??= {})[cell.id] = view;
 		// The editor's real content height may now differ from the static render's,
-		// so re-measure the auto-collapse cap.
-		measureEditor();
+		// so re-measure the auto-collapse cap - but only once the static stand-in has
+		// left the DOM. Until the next flush the box holds BOTH renders, so a
+		// measure here reads their sum: a 24-line cell then reads as tall, collapses,
+		// and keeps a collapse toggle its own height never earns.
+		void tick().then(measureEditor);
 		return view;
 	}
 
@@ -3036,8 +3039,14 @@
 			>
 				<div bind:this={editorEl}></div>
 				{#if !editorBuilt}
+					<!-- `overflow-anchor: none`: the stand-in must never be the pane's
+					     scroll anchor. `buildEditor()` puts the editor ABOVE it, so for one
+					     layout the box holds both renders. If the anchor was a static line
+					     (the cell's top scrolled out above the pane), Chrome moved the pane
+					     down by the editor's height to keep that line in place. The stand-in
+					     then left the DOM, and the view sat on a later cell. -->
 					<!-- svelte-ignore a11y_no_static_element_interactions -->
-					<div onpointerdown={summonEditorAt} data-testid="static-code">
+					<div onpointerdown={summonEditorAt} style:overflow-anchor="none" data-testid="static-code">
 						<StaticCode source={liveSource} lang={staticLang} />
 					</div>
 				{/if}
