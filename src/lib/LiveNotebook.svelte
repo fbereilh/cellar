@@ -5006,11 +5006,13 @@
 	 * save the changed cells in one write, and say what happened.
 	 */
 	async function formatCells(ids: readonly string[]) {
-		const targets = ids.filter((id) => isFormattable(id) && !formattingIds.has(id));
-		if (!targets.length) {
+		const formattable = ids.filter(isFormattable);
+		if (!formattable.length) {
 			onNotice?.('Nothing to format: only Python code cells are formatted.');
 			return;
 		}
+		const targets = formattable.filter((id) => !formattingIds.has(id));
+		if (!targets.length) return;
 		const job = formatTargets(targets);
 		for (const id of targets) formatJobs.set(id, job);
 		try {
