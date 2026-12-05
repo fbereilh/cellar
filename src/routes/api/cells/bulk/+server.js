@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { deleteCells, moveCells, setCellTypes } from '$lib/server/notebook';
+import { deleteCells, moveCells, setCellTypes, setSources } from '$lib/server/notebook';
 import { TextNotebookCellTypeError, isLogicalCellTypeName } from '$lib/cellLanguage';
 
 /**
@@ -18,6 +18,7 @@ import { TextNotebookCellTypeError, isLogicalCellTypeName } from '$lib/cellLangu
  *   - `{ op: 'delete', ids }`               remove every id
  *   - `{ op: 'move', ids, dir: 'up'|'down' }` slide the selection one step
  *   - `{ op: 'type', ids, cellType }`         retype ('code' | 'sql' | 'markdown')
+ *   - `{ op: 'source', edits: [{ id, source }] }` set sources ("Format all cells")
  *
  * `dir` and `cellType` are VALIDATED, not coerced: both ops rewrite and persist the
  * user's `.ipynb`, so an out-of-vocabulary value must fail like `no-ids` /
@@ -31,7 +32,14 @@ import { TextNotebookCellTypeError, isLogicalCellTypeName } from '$lib/cellLangu
 const MOVE_DIRS = new Set(['up', 'down']);
 
 export async function POST({ request }) {
-	const { op, ids, nb, originId, dir, cellType } = await request.json().catch(() => ({}));
+	const { op, ids, nb, originId, dir, cellType, edits } = await request.json().catch(() => ({}));
+	if (op === 'source') {
+		const list = Array.isArray(edits)
+			? edits.filter((e) => e && typeof e.id === 'string' && e.id && typeof e.source === 'string')
+			: [];
+		if (!list.length) return json({ ok: false, reason: 'no-edits' }, { status: 400 });
+		return json({ ok: true, changed: setSources(list, nb, originId) });
+	}
 	const list = Array.isArray(ids) ? ids.filter((id) => typeof id === 'string' && id) : [];
 	if (!list.length) return json({ ok: false, reason: 'no-ids' }, { status: 400 });
 

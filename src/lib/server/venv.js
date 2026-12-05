@@ -214,6 +214,46 @@ export async function ensureHostEnv({ stdio = 'pipe' } = {}) {
 	return { hostVenv, python: py, created: true };
 }
 
+/** The Python formatters Cellar can install, by tool id → the package uv installs. */
+export const FORMATTER_PACKAGES = Object.freeze({ black: 'black', ruff: 'ruff' });
+
+/**
+ * Cellar's private formatter env (`~/.cellar/formatter-venv`), or what
+ * `CELLAR_FORMATTER_VENV` names. Kept apart from the project venv, so formatting
+ * a notebook installs nothing into the user's environment, and apart from the
+ * Jupyter host env, so a formatter install can never break the sidecar.
+ */
+export function formatterVenvPath() {
+	const override = process.env.CELLAR_FORMATTER_VENV;
+	return override && override.trim() ? resolve(override) : join(homedir(), '.cellar', 'formatter-venv');
+}
+
+/** The executable of formatter `tool` inside the formatter env. */
+export function formatterBinary(tool, venv = formatterVenvPath()) {
+	return join(venvBinDir(venv), isWin ? `${tool}.exe` : tool);
+}
+
+/**
+ * Ensure formatter `tool` (`black` or `ruff`) is installed in Cellar's formatter
+ * env, creating the env and installing through uv on first use. A per-tool
+ * marker is written only after the install succeeds, so an interrupted install
+ * is retried rather than trusted. Returns `{ bin, installed }`. Throws when uv
+ * is missing or the install fails.
+ */
+export async function ensureFormatter(tool, { stdio = 'pipe' } = {}) {
+	const pkg = FORMATTER_PACKAGES[tool];
+	if (!pkg) throw new Error(`unknown formatter: ${tool}`);
+	const venv = formatterVenvPath();
+	const bin = formatterBinary(tool, venv);
+	const marker = join(venv, `.cellar-${tool}-ready`);
+	if (existsSync(bin) && existsSync(marker)) return { bin, installed: false };
+	await requireUv();
+	if (!isValidVenv(venv)) await createVenv(venv, { stdio });
+	await installPackages(venvPython(venv), [pkg], { stdio });
+	writeFileSync(marker, 'ok');
+	return { bin, installed: true };
+}
+
 /**
  * Write the per-run `python3` kernelspec whose `argv[0]` is the project python.
  * The sidecar discovers it via `JUPYTER_PATH`, so `manager.startNew({name:

@@ -55,7 +55,7 @@ const src = (p: string) => readFileSync(new URL(`../../src/${p}`, import.meta.ur
 function ctx(over: Partial<CommandContext> = {}): CommandContext {
 	const noop = () => {};
 	return {
-		notebook: { dispatch: noop, runAll: noop, clearAll: noop },
+		notebook: { dispatch: noop, runAll: noop, clearAll: noop, formatAll: noop },
 		app: {
 			toggleTheme: noop,
 			toggleSidebar: noop,

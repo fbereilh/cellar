@@ -44,9 +44,10 @@ import { cellMagicName } from '../cellMagic';
  * Cell magics whose BODY is Python and therefore contributes defines/uses. Every
  * other `%%name` is treated as a non-Python cell (bash, html, writefile, latex, …)
  * — the safe default, since analyzing a shell/HTML/file body as Python would only
- * invent or miss names.
+ * invent or miss names. The formatter (`format-mask.ts`) asks the same question:
+ * it formats the body of these cells and leaves every other cell magic alone.
  */
-const PYTHON_BODY_CELL_MAGICS = new Set(['time', 'timeit', 'capture', 'prun', 'debug', 'pypy']);
+export const PYTHON_BODY_CELL_MAGICS: ReadonlySet<string> = new Set(['time', 'timeit', 'capture', 'prun', 'debug', 'pypy']);
 
 /**
  * The leading-`%%name` rule itself lives in the browser-safe `$lib/cellMagic`,

@@ -1942,7 +1942,8 @@
 			? {
 					dispatch: (id: string) => activeNotebookApi()?.dispatch(id),
 					runAll: () => activeNotebookApi()?.runAll(),
-					clearAll: () => activeNotebookApi()?.clearAll()
+					clearAll: () => activeNotebookApi()?.clearAll(),
+					formatAll: () => void activeNotebookApi()?.formatAll()
 				}
 			: null
 	);

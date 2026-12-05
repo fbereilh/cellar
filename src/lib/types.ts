@@ -152,6 +152,8 @@ export interface NotebookApiHandle {
 	runAbove: () => void;
 	runBelow: () => void;
 	runStale: () => void;
+	/** Format every Python code cell with the user's formatter. */
+	formatAll: () => Promise<void>;
 	/** Regenerate the nbdev-style `.py` module now (manual "Export to .py"). */
 	exportPy: () => Promise<ExportPyResult | null>;
 	/** Toggle the notebook-wide "hide all code inputs" (report view) default. */
@@ -248,6 +250,12 @@ export interface CellRegisterApi {
 	cursorOffset: () => number;
 	/** Replace the editor doc through the remote-apply path (caller persists). */
 	replaceSource: (source: string) => void;
+	/**
+	 * Apply a formatter's result as one undoable edit (caller persists). Applies
+	 * nothing and returns false when the editor no longer holds `expected`, the
+	 * text that was formatted.
+	 */
+	applyFormatted: (expected: string, source: string) => boolean;
 	/**
 	 * Persist this cell's pending edit right now (no debounce/blur wait) and
 	 * resolve once the PATCH settles. A no-op (resolved) when nothing is dirty.

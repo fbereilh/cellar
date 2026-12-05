@@ -196,7 +196,7 @@ describe('one pointed surface per action', () => {
 	it('offers Export to module from the command palette', () => {
 		let ran = 0;
 		const app = { exportModule: () => ran++ } as unknown as AppCommandHandlers;
-		const notebook = { dispatch() {}, runAll() {}, clearAll() {} } as NotebookCommandHandle;
+		const notebook = { dispatch() {}, runAll() {}, clearAll() {}, formatAll() {} } as NotebookCommandHandle;
 		const cmd = buildCommands({ notebook, app }).find((c) => c.id === 'export-module');
 		expect(cmd, 'the palette does not offer export-module').toBeDefined();
 		expect(cmd!.disabled).toBe(false);
@@ -212,7 +212,7 @@ describe('one pointed surface per action', () => {
 	it('still offers Consolidate imports from the command palette', () => {
 		let ran = 0;
 		const app = { consolidateImports: () => ran++ } as unknown as AppCommandHandlers;
-		const notebook = { dispatch() {}, runAll() {}, clearAll() {} } as NotebookCommandHandle;
+		const notebook = { dispatch() {}, runAll() {}, clearAll() {}, formatAll() {} } as NotebookCommandHandle;
 
 		const cmd = buildCommands({ notebook, app }).find((c) => c.id === 'consolidate-imports');
 		expect(cmd, 'the palette no longer offers consolidate-imports').toBeDefined();
