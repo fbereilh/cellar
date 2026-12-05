@@ -2518,10 +2518,18 @@ export function deleteCell(id: string, nb?: string | null, originId?: string | n
 export function setSource(id: string, source: string, nb?: string | null, originId?: string | null): void {
 	const doc = docFor(nb);
 	const cell = find(doc, id);
-	if (cell && applySource(doc, cell, source)) {
+	if (!cell) return;
+	const prevSource = cell.source;
+	const prevMetadata = structuredClone(cell.metadata);
+	if (!applySource(doc, cell, source)) return;
+	try {
 		persist(doc);
-		emit(doc, 'cell:edited', { cellId: id, source }, originId);
+	} catch (err) {
+		cell.source = prevSource;
+		cell.metadata = prevMetadata;
+		throw err;
 	}
+	emit(doc, 'cell:edited', { cellId: id, source }, originId);
 }
 
 /**
@@ -2537,12 +2545,26 @@ export function setSources(
 ): string[] {
 	const doc = docFor(nb);
 	const changed: { id: string; source: string }[] = [];
+	const before: { cell: Cell; source: string; metadata: Cell['metadata'] }[] = [];
 	for (const { id, source } of edits) {
 		const cell = find(doc, id);
-		if (cell && applySource(doc, cell, source)) changed.push({ id, source });
+		if (!cell) continue;
+		const prev = { cell, source: cell.source, metadata: structuredClone(cell.metadata) };
+		if (applySource(doc, cell, source)) {
+			before.push(prev);
+			changed.push({ id, source });
+		}
 	}
 	if (!changed.length) return [];
-	persist(doc);
+	try {
+		persist(doc);
+	} catch (err) {
+		for (const { cell, source, metadata } of before) {
+			cell.source = source;
+			cell.metadata = metadata;
+		}
+		throw err;
+	}
 	for (const { id, source } of changed) emit(doc, 'cell:edited', { cellId: id, source }, originId);
 	return changed.map((c) => c.id);
 }

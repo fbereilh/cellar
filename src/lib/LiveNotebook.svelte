@@ -2275,6 +2275,7 @@
 			const formatted = await formatBeforeRun(id, source);
 			if (interruptGeneration !== gen || runningId === id || queued[id] != null) {
 				if (formatted !== source && (await saveCellSource(id, formatted)) === 'failed') {
+					unsavedFormats.add(id);
 					onNotice?.(`${formatterName()} formatted this cell, but the server did not save it.`);
 				}
 				return;
@@ -2500,6 +2501,10 @@
 	 */
 	async function save() {
 		await Promise.all(Object.values(cellApis).map((a) => a.flush?.() ?? Promise.resolve()));
+		for (const id of unsavedFormats) if (!findCell(id)) unsavedFormats.delete(id);
+		const outcomes = await Promise.all([...unsavedFormats].map((id) => saveCellSource(id, liveSourceOf(id))));
+		const failed = outcomes.filter((o) => o === 'failed').length;
+		if (failed) onNotice?.(`The server did not save ${failed} formatted cell${failed === 1 ? '' : 's'}.`);
 	}
 
 	/**
@@ -2609,7 +2614,10 @@
 		};
 		commit.then(drop, drop);
 		const outcome = await commit;
-		if (outcome === 'committed') cellApis[id]?.markSaved(source);
+		if (outcome === 'committed') {
+			unsavedFormats.delete(id);
+			cellApis[id]?.markSaved(source);
+		}
 		// The edit stamped `editedAt` server-side, so this cell (and everything that
 		// uses its names) may now be stale — recompute from the server's view.
 		scheduleStaleness();
@@ -4925,6 +4933,8 @@
 	let formattingIds = $state<Set<string>>(new Set());
 	/** The in-flight manual format of each cell, so a run requested meanwhile waits for it. */
 	const formatJobs = new Map<string, Promise<void>>();
+	/** Cells holding an applied format result that the server did not save. Cmd/Ctrl+S saves them again. */
+	const unsavedFormats = new Set<string>();
 	/** True while "Format all" runs. */
 	let formattingAll = $state(false);
 
@@ -5025,6 +5035,7 @@
 		}
 		if (edits.length === 1) {
 			if ((await saveCellSource(edits[0].id, edits[0].source)) === 'failed') {
+				unsavedFormats.add(edits[0].id);
 				onNotice?.(`${formatterName()} formatted this cell, but the server did not save it.`);
 				return;
 			}
@@ -5036,12 +5047,16 @@
 			}).catch(() => null);
 			scheduleStaleness();
 			if (!res?.ok) {
+				for (const e of edits) unsavedFormats.add(e.id);
 				onNotice?.(
 					`${formatterName()} formatted ${edits.length} cells, but the server did not save them (${res ? `HTTP ${res.status}` : 'no answer'}).`
 				);
 				return;
 			}
-			for (const e of edits) cellApis[e.id]?.markSaved(e.source);
+			for (const e of edits) {
+				unsavedFormats.delete(e.id);
+				cellApis[e.id]?.markSaved(e.source);
+			}
 		}
 		onNotice?.(formatNotice(formatterName(), results.length, edits.length, unchanged, refused));
 	}
