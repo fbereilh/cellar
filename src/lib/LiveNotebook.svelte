@@ -2280,8 +2280,8 @@
 				}
 				return;
 			}
+			if (formatted !== source) unsavedFormats.add(id);
 			source = formatted;
-			cellApis[id]?.markSaved(source);
 		}
 		// A CHAT run is deliberately NOT reported to the shell's kernel counters: it
 		// touches no kernel (no session stamp, staleness n/a), and `onRunStart` is
@@ -2309,6 +2309,8 @@
 				body: JSON.stringify({ source, nb: path, originId }),
 				signal: controller.signal
 			});
+			if (res.ok) markSourceSaved(id, source);
+			else if (unsavedFormats.has(id)) onNotice?.(`${formatterName()} formatted this cell, but the server did not save it.`);
 			const reader = res.body!.getReader();
 			const decoder = new TextDecoder();
 			let buf = '';
@@ -2499,12 +2501,19 @@
 	 * flushed PATCHes so the caller's "Saved" confirmation means persisted. A cell
 	 * with nothing dirty flushes to a resolved no-op.
 	 */
-	async function save() {
+	async function save(): Promise<boolean> {
 		await Promise.all(Object.values(cellApis).map((a) => a.flush?.() ?? Promise.resolve()));
 		for (const id of unsavedFormats) if (!findCell(id)) unsavedFormats.delete(id);
 		const outcomes = await Promise.all([...unsavedFormats].map((id) => saveCellSource(id, liveSourceOf(id))));
 		const failed = outcomes.filter((o) => o === 'failed').length;
 		if (failed) onNotice?.(`The server did not save ${failed} formatted cell${failed === 1 ? '' : 's'}.`);
+		return failed === 0;
+	}
+
+	/** A save of `source` succeeded: the cell is no longer unsaved, if it still holds that text. */
+	function markSourceSaved(id: string, source: string) {
+		if (liveSourceOf(id) === source) unsavedFormats.delete(id);
+		cellApis[id]?.markSaved(source);
 	}
 
 	/**
@@ -2614,10 +2623,7 @@
 		};
 		commit.then(drop, drop);
 		const outcome = await commit;
-		if (outcome === 'committed') {
-			unsavedFormats.delete(id);
-			cellApis[id]?.markSaved(source);
-		}
+		if (outcome === 'committed') markSourceSaved(id, source);
 		// The edit stamped `editedAt` server-side, so this cell (and everything that
 		// uses its names) may now be stale — recompute from the server's view.
 		scheduleStaleness();
@@ -5053,10 +5059,7 @@
 				);
 				return;
 			}
-			for (const e of edits) {
-				unsavedFormats.delete(e.id);
-				cellApis[e.id]?.markSaved(e.source);
-			}
+			for (const e of edits) markSourceSaved(e.id, e.source);
 		}
 		onNotice?.(formatNotice(formatterName(), results.length, edits.length, unchanged, refused));
 	}

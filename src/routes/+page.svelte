@@ -2072,8 +2072,7 @@
 	async function saveActiveNotebook() {
 		const api = activeNotebookApi();
 		if (!api) return;
-		await api.save();
-		showSavedToast();
+		if (await api.save()) showSavedToast();
 	}
 </script>
 

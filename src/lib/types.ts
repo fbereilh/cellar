@@ -187,9 +187,10 @@ export interface NotebookApiHandle {
 	/**
 	 * Flush every cell's pending (not-yet-autosaved) edit and let the normal
 	 * PATCH persistence write the notebook now. Resolves once the flushed edits
-	 * are persisted — the Cmd/Ctrl+S save path.
+	 * are persisted — the Cmd/Ctrl+S save path. False when the server did not
+	 * save a formatted cell.
 	 */
-	save: () => Promise<void>;
+	save: () => Promise<boolean>;
 }
 
 /**
