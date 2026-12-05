@@ -2263,26 +2263,22 @@
 			return;
 		}
 		const gen = interruptGeneration;
-		const manualFormat = formatJobs.get(id);
-		if (manualFormat) {
-			await manualFormat;
-			if (interruptGeneration !== gen) return;
-			source = liveSourceOf(id);
+		const prior = runPostOrder;
+		let release!: () => void;
+		runPostOrder = new Promise<void>((r) => (release = r));
+		let prepared: string | null;
+		try {
+			await prior;
+			prepared = interruptGeneration === gen ? await prepareRun(cell, id, source, gen) : null;
+		} catch (err) {
+			release();
+			throw err;
 		}
-		if (runningId === id || queued[id] != null || formattingIds.has(id)) return;
-		// Format on run: the formatted code is what runs and what the run route saves.
-		if (getUserSettingFlag(FORMAT_ON_RUN_KEY) && isPythonCodeCell(cell, notebookLanguage)) {
-			const formatted = await formatBeforeRun(id, source);
-			if (interruptGeneration !== gen || runningId === id || queued[id] != null) {
-				if (formatted !== source && (await saveCellSource(id, formatted)) === 'failed') {
-					unsavedFormats.add(id);
-					onNotice?.(`${formatterName()} formatted this cell, but the server did not save it.`);
-				}
-				return;
-			}
-			if (formatted !== source) unsavedFormats.add(id);
-			source = liveSourceOf(id);
+		if (prepared === null) {
+			release();
+			return;
 		}
+		source = prepared;
 		// A CHAT run is deliberately NOT reported to the shell's kernel counters: it
 		// touches no kernel (no session stamp, staleness n/a), and `onRunStart` is
 		// what makes the navbar badge assert a live BUSY kernel and optimistically
@@ -2303,12 +2299,14 @@
 		const controller = new AbortController();
 		runControllers.set(id, controller);
 		try {
-			const res = await fetch(`/api/cells/${id}/run`, {
+			const pending = fetch(`/api/cells/${id}/run`, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({ source, nb: path, originId }),
 				signal: controller.signal
 			});
+			release();
+			const res = await pending;
 			if (res.ok) markSourceSaved(id, source);
 			else if (unsavedFormats.has(id)) onNotice?.(`${formatterName()} formatted this cell, but the server did not save it.`);
 			const reader = res.body!.getReader();
@@ -2375,6 +2373,7 @@
 				cell.outputs = [{ output_type: 'error', ename: 'CellarError', evalue: String(err), traceback: [String(err)] }];
 			}
 		} finally {
+			release();
 			runControllers.delete(id);
 			// Only a run WE actually started may clear the spinner: a request the server
 			// answered `run:duplicate` was refused precisely because that cell is running
@@ -2384,6 +2383,37 @@
 			if (kernelRun) onRunEnd?.();
 			scheduleStaleness(); // this cell (and its dependents) may have changed staleness
 		}
+	}
+
+	/** Resolves once the latest requested run has sent its POST, so runs reach the server in request order. */
+	let runPostOrder: Promise<void> = Promise.resolve();
+
+	/**
+	 * What a code-cell run should send, or null when it must not run: wait for a
+	 * manual format of the cell, then format on run when that is on.
+	 */
+	async function prepareRun(cell: UICell, id: string, source: string, gen: number): Promise<string | null> {
+		const manualFormat = formatJobs.get(id);
+		if (manualFormat) {
+			await manualFormat;
+			if (interruptGeneration !== gen) return null;
+			source = liveSourceOf(id);
+		}
+		if (runningId === id || queued[id] != null || formattingIds.has(id)) return null;
+		// Format on run: the formatted code is what runs and what the run route saves.
+		if (getUserSettingFlag(FORMAT_ON_RUN_KEY) && isPythonCodeCell(cell, notebookLanguage)) {
+			const formatted = await formatBeforeRun(id, source);
+			if (interruptGeneration !== gen || runningId === id || queued[id] != null) {
+				if (formatted !== source && (await saveCellSource(id, formatted)) === 'failed') {
+					unsavedFormats.add(id);
+					onNotice?.(`${formatterName()} formatted this cell, but the server did not save it.`);
+				}
+				return null;
+			}
+			if (formatted !== source) unsavedFormats.add(id);
+			source = liveSourceOf(id);
+		}
+		return source;
 	}
 
 	/**
