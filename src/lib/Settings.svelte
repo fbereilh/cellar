@@ -15,6 +15,7 @@
 		seedSharedInstructions
 	} from '$lib/customInstructions';
 	import { TREE_AUTO_REVEAL_KEY } from '$lib/treeExpansion';
+	import { FORMAT_ON_RUN_KEY, FORMATTER_DEFAULT, FORMATTER_KEY, FORMATTERS, normalizeFormatter, type FormatterId } from '$lib/formatSettings';
 	import { CHAT_LEARNING_MODE_KEY, CHAT_MODEL_KEY, CHAT_MODELS, CHAT_OTHER_NOTEBOOKS_KEY, CHAT_WEB_SEARCH_KEY, CHAT_WORKSPACE_READS_KEY, normalizeChatModel } from '$lib/chatCell';
 	import { UPLOAD_PREFIX_DEFAULT_KEY, UPLOAD_POSTFIX_DEFAULT_KEY } from '$lib/uploadDefaults';
 	import {
@@ -108,6 +109,27 @@
 		// into the user's checkout — precisely what the setting exists to prevent.
 		// The Databricks runtime toggle documents the same shape for the same reason.
 		void setUiNow(WORKTREE_AGENT_CONFIG_KEY, worktreeAgentConfig);
+	}
+
+	// ---- Python formatting ----------------------------------------------------
+	// Person-level, like the tree reveal below. The formatter is read by the SERVER
+	// when a format runs, so it is written at once (`setUserSettingNow`); format on
+	// run is read from the client cache when a cell runs. The default of each
+	// deletes its key, so an untouched install stores nothing.
+	let formatter = $state<FormatterId>(FORMATTER_DEFAULT);
+	let formatOnRun = $state(false);
+	$effect(() => {
+		if (!open) return;
+		formatter = normalizeFormatter(getUserSettingText(FORMATTER_KEY));
+		formatOnRun = getUserSettingFlag(FORMAT_ON_RUN_KEY);
+	});
+	function setFormatter(id: string) {
+		formatter = normalizeFormatter(id);
+		void setUserSettingNow(FORMATTER_KEY, formatter === FORMATTER_DEFAULT ? null : formatter);
+	}
+	function toggleFormatOnRun() {
+		formatOnRun = !formatOnRun;
+		setUserSetting(FORMAT_ON_RUN_KEY, formatOnRun ? true : null);
 	}
 
 	// ---- Reveal the active tab's file in the file tree (default ON) -----------
@@ -492,6 +514,8 @@
 				return;
 			}
 			treeAutoReveal = getUserSettingDefaultOn(TREE_AUTO_REVEAL_KEY);
+			formatter = normalizeFormatter(getUserSettingText(FORMATTER_KEY));
+			formatOnRun = getUserSettingFlag(FORMAT_ON_RUN_KEY);
 			const prefixDefault = getUserSettingText(UPLOAD_PREFIX_DEFAULT_KEY);
 			const postfixDefault = getUserSettingText(UPLOAD_POSTFIX_DEFAULT_KEY);
 			if (prefixDefault !== seededPrefixDefault) uploadPrefixDefault = seededPrefixDefault = prefixDefault;
@@ -736,6 +760,50 @@
 							(windowed rendering {virtualizeCells ? 'on' : 'off'}); reload without it to change this.
 						</p>
 					{/if}
+				</div>
+
+				<div class="divider my-1"></div>
+
+				<!-- Python formatting. Person-level: the formatter and format on run follow
+				     the person across projects, while the style itself comes from each
+				     project's own config. -->
+				<div data-testid="format-settings-control">
+					<div class="mb-1 text-sm font-medium">Python formatting</div>
+					<label class="flex items-center justify-between gap-4">
+						<span class="text-xs text-base-content/60">Formatter</span>
+						<select
+							class="select select-sm w-40 text-xs"
+							value={formatter}
+							onchange={(e) => setFormatter((e.currentTarget as HTMLSelectElement).value)}
+							data-testid="settings-formatter"
+						>
+							{#each FORMATTERS as f (f.id)}
+								<option value={f.id}>{f.label}</option>
+							{/each}
+						</select>
+					</label>
+					<p class="mt-1 text-xs text-base-content/50">
+						Formats Python code cells from the Format button,
+						<span class="font-mono">F</span> in command mode, or "Format all cells" in the Cellar menu. Cellar installs the formatter in its own
+						environment on first use, so your project needs nothing. It reads your project's config,
+						such as <span class="font-mono">[tool.black]</span> or <span class="font-mono">[tool.ruff]</span>
+						in <span class="font-mono">pyproject.toml</span>.
+					</p>
+					<label class="mt-3 flex cursor-pointer items-center justify-between gap-4">
+						<span class="text-sm font-medium">Format on run</span>
+						<input
+							type="checkbox"
+							class="toggle toggle-primary toggle-sm"
+							checked={formatOnRun}
+							onchange={toggleFormatOnRun}
+							data-testid="settings-format-on-run"
+						/>
+					</label>
+					<p class="mt-1 text-xs text-base-content/50">
+						Format a Python code cell right before it runs, so the formatted code is what runs and what
+						is saved. If the cell cannot be formatted, it runs unchanged and a notice says why. Runs
+						that an agent starts are not formatted.
+					</p>
 				</div>
 
 				<div class="divider my-1"></div>

@@ -3,6 +3,7 @@
 	import { browser } from '$app/environment';
 	import { EditorView } from '@codemirror/view';
 	import { EditorState, Compartment } from '@codemirror/state';
+	import { isolateHistory } from '@codemirror/commands';
 	import {
 		acceptCompletion,
 		completionStatus,
@@ -190,6 +191,10 @@
 		/** Interrupt this notebook's kernel (reuses the Kernels-section handler). */
 		onInterrupt?: () => void;
 		onClear: (id: string) => void;
+		/** Format this Python code cell with the user's formatter (black by default). */
+		onFormat?: (id: string) => void;
+		/** True while this cell's format request is in flight. */
+		formatting?: boolean;
 		onDelete: (id: string) => void;
 		onMove: (id: string, dir: 'up' | 'down') => void;
 		/** Insert a fresh `cellType` cell above/below this one, then select+focus it. */
@@ -281,6 +286,8 @@
 		onRunAbove,
 		onInterrupt,
 		onClear,
+		onFormat,
+		formatting = false,
 		onDelete,
 		onMove,
 		onInsertCell,
@@ -387,6 +394,9 @@
 	// shorthand is what rendered a Run button on a raw cell and posted YAML
 	// frontmatter to Python.
 	const isRunnable = $derived(!isMarkdown && !isRaw);
+	// Only a plain Python code cell takes a formatter - never markdown, raw, SQL,
+	// chat, or a Mojo or Rust notebook's code - so only it shows the Format button.
+	const isFormattable = $derived(isPythonCodeCell(cell, notebookLanguage));
 	// The logical cell type the type menu speaks: code | sql | chat | markdown | raw.
 	const logicalType = $derived(logicalCellType(cell));
 	const TYPE_LABELS: Record<LogicalCellType, string> = {
@@ -1453,6 +1463,52 @@
 		savedSource = src;
 	}
 
+	/**
+	 * Apply a formatter's result as ONE undoable edit. `expected` is the text that
+	 * was sent to the formatter: when the editor no longer holds it (the user typed
+	 * while the formatter ran), nothing is applied and this returns false, so a
+	 * stale result can never overwrite newer typing.
+	 *
+	 * Only the changed span is replaced, so the caret and the scroll position stay
+	 * where they are, and `isolateHistory` keeps the format a step of its own:
+	 * one undo takes back the whole format and nothing else. Like `replaceSource`,
+	 * the caller persists the new source, so the update listener must not echo it.
+	 */
+	function applyFormatted(expected: string, src: string): boolean {
+		if (currentSource() !== expected) return false;
+		clearTimeout(editTimer);
+		editPending = false;
+		clearRemoteStash();
+		// The editor is built lazily (a cell never focused shows a static render),
+		// and only a built editor has a history to undo the format with.
+		const view = buildEditor();
+		let from = 0;
+		while (from < expected.length && from < src.length && expected[from] === src[from]) from++;
+		let a = expected.length;
+		let b = src.length;
+		while (a > from && b > from && expected[a - 1] === src[b - 1]) {
+			a--;
+			b--;
+		}
+		applyingRemote = true;
+		try {
+			view.dispatch({
+				changes: { from, to: a, insert: src.slice(from, b) },
+				annotations: isolateHistory.of('full'),
+				userEvent: 'input.format'
+			});
+		} finally {
+			applyingRemote = false;
+		}
+		liveSource = src;
+		cell.source = src;
+		return true;
+	}
+
+	function markSaved(src: string) {
+		if (currentSource() === src) savedSource = src;
+	}
+
 	function loadRemote() {
 		if (pendingRemoteSource != null && pendingRemoteSource !== currentSource()) {
 			applySourceToEditor(pendingRemoteSource);
@@ -1840,6 +1896,8 @@
 				return view ? view.state.selection.main.head : 0;
 			},
 			replaceSource,
+			applyFormatted,
+			markSaved,
 			// Persist a pending edit immediately (Cmd/Ctrl+S). Resolves once the
 			// flushed PATCH settles; a clean cell resolves right away.
 			flush: () => Promise.resolve(flushEdit())
@@ -2328,6 +2386,25 @@
 						<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 							<path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l9.3-9.3a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L13 21" /><path d="M22 21H7" /><path d="m5 11 9 9" />
 						</svg>
+					</button>
+				{/if}
+				{#if isFormattable}
+					<!-- Format the cell's code (F in command mode). The spinner replaces the glyph
+					     at the same size while the formatter runs, so the row never shifts. -->
+					<button
+						class="btn btn-ghost btn-xs btn-square text-base-content/60 hover:text-base-content/90"
+						onclick={() => onFormat?.(cell.id)}
+						disabled={formatting}
+						title="Format cell (F in command mode)"
+						aria-label="Format cell"
+						data-testid="format-cell"
+						data-formatting={formatting ? 'true' : undefined}
+					>
+						{#if formatting}
+							<span class="loading loading-spinner h-3.5 w-3.5"></span>
+						{:else}
+							<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72" /><path d="m14 7 3 3" /><path d="M5 6v4" /><path d="M19 14v4" /><path d="M10 2v2" /><path d="M7 8H3" /><path d="M21 16h-4" /><path d="M11 3H9" /></svg>
+						{/if}
 					</button>
 				{/if}
 				<!-- Copy this cell's source. Always available (a cell always has source;

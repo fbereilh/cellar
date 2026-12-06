@@ -31,12 +31,13 @@ import { isExportCell } from '../../src/lib/exportRole';
 // Count every `.ipynb` write, so "one user action, one document write" is a
 // PINNED property rather than an incidental one. Hoisted (vitest lifts `vi.mock`
 // above the imports, so the factory cannot close over an ordinary top-level const).
-const { writes } = vi.hoisted(() => ({ writes: [] as string[] }));
+const { writes, failWrites } = vi.hoisted(() => ({ writes: [] as string[], failWrites: { on: false } }));
 vi.mock('../../src/lib/server/ipynb', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('../../src/lib/server/ipynb')>();
 	return {
 		...actual,
 		writeNotebook: (path: string, doc: Parameters<typeof actual.writeNotebook>[1]) => {
+			if (failWrites.on) throw new Error('EACCES: permission denied');
 			writes.push(path);
 			return actual.writeNotebook(path, doc);
 		}
@@ -542,5 +543,42 @@ describe('POST /api/cells/bulk - argument validation', () => {
 		for (const cellType of ['markdown', 'sql', 'code']) {
 			expect((await (await call({ op: 'type', ids: [ids[1]], cellType, nb })).json()).changed).toEqual([ids[1]]);
 		}
+	});
+});
+
+describe('setSources / setSource - a failed write leaves memory as it was', () => {
+	afterEach(() => {
+		failWrites.on = false;
+	});
+
+	it('rolls back every cell when the bulk write throws, so a retry writes again', () => {
+		const { nb, ids } = makeNotebook('sources-rollback.ipynb', 3);
+		failWrites.on = true;
+		expect(() =>
+			nbmod.setSources(
+				[
+					{ id: ids[0], source: 'a=0' },
+					{ id: ids[2], source: 'a=2' }
+				],
+				nb
+			)
+		).toThrow(/EACCES/);
+		expect(sources(nb)).toEqual(['a = 0', 'a = 1', 'a = 2']);
+		expect(seen.filter((e) => e.type === 'cell:edited')).toEqual([]);
+
+		failWrites.on = false;
+		expect(writeCount(() => nbmod.setSource(ids[0], 'a=0', nb))).toBe(1);
+		expect(sources(nb)).toEqual(['a=0', 'a = 1', 'a = 2']);
+	});
+
+	it('rolls back the single-cell edit when its write throws', () => {
+		const { nb, ids } = makeNotebook('source-rollback.ipynb', 2);
+		failWrites.on = true;
+		expect(() => nbmod.setSource(ids[1], 'a=1', nb)).toThrow(/EACCES/);
+		expect(sources(nb)).toEqual(['a = 0', 'a = 1']);
+
+		failWrites.on = false;
+		expect(writeCount(() => nbmod.setSources([{ id: ids[1], source: 'a=1' }], nb))).toBe(1);
+		expect(sources(nb)).toEqual(['a = 0', 'a=1']);
 	});
 });

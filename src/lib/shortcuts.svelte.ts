@@ -447,6 +447,15 @@ export const DEFAULT_SHORTCUTS: Shortcut[] = [
 		category: 'Editing',
 		description: 'Extract the hovered code block, also while typing in a cell'
 	},
+	{
+		// Formats every selected Python code cell. A bare command-mode letter, so it
+		// needs no macOS Option-key handling in `chordFromEvent`.
+		id: 'format-cell',
+		keys: ['f'],
+		mode: 'command',
+		category: 'Editing',
+		description: 'Format the selected Python code cell(s)'
+	},
 
 	// ---- Headings ----------------------------------------------------------
 	// One command per level, so each is rebindable on its own and the registry

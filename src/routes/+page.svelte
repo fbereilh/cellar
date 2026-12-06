@@ -1406,7 +1406,7 @@
 	// own selected cell; run-stale re-runs everything its dependency graph marks
 	// stale, in order. The notebook must be focused first: a hidden pane has no
 	// geometry, so a scrolled-into-view running cell would have nowhere to land.
-	function runNotebookAction(name: 'runStale' | 'runAbove' | 'runBelow') {
+	function runNotebookAction(name: 'runStale' | 'runAbove' | 'runBelow' | 'formatAll') {
 		const path = activeNotebookPath;
 		const api = path ? notebookApis.get(path) : null;
 		if (!api?.[name] || !path) return;
@@ -1417,6 +1417,7 @@
 	const runStaleActive = () => runNotebookAction('runStale');
 	const runAboveActive = () => runNotebookAction('runAbove');
 	const runBelowActive = () => runNotebookAction('runBelow');
+	const formatAllActive = () => runNotebookAction('formatAll');
 
 	// The sidebar's outline + search rows jump here. Routed through the active
 	// notebook's `jumpToCell`, the SAME seam the find bar uses - it awaits
@@ -1942,7 +1943,8 @@
 			? {
 					dispatch: (id: string) => activeNotebookApi()?.dispatch(id),
 					runAll: () => activeNotebookApi()?.runAll(),
-					clearAll: () => activeNotebookApi()?.clearAll()
+					clearAll: () => activeNotebookApi()?.clearAll(),
+					formatAll: () => void activeNotebookApi()?.formatAll()
 				}
 			: null
 	);
@@ -2070,8 +2072,7 @@
 	async function saveActiveNotebook() {
 		const api = activeNotebookApi();
 		if (!api) return;
-		await api.save();
-		showSavedToast();
+		if (await api.save()) showSavedToast();
 	}
 </script>
 
@@ -2103,6 +2104,8 @@
 		onConvertToIpynb={convertToIpynb}
 		onExportHtml={exportHtml}
 		onRunStale={runStaleActive}
+		onFormatAll={formatAllActive}
+		canFormat={!!activeNotebookPath && activeNotebookLanguage === 'python'}
 		onRunAbove={runAboveActive}
 		onRunBelow={runBelowActive}
 		onCheckpointNow={checkpointNow}

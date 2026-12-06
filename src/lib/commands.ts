@@ -30,6 +30,8 @@ export interface NotebookCommandHandle {
 	dispatch: (shortcutId: string) => void;
 	runAll: () => void;
 	clearAll: () => void;
+	/** Format every Python code cell. */
+	formatAll: () => void;
 }
 
 /** Shell-level handlers the palette invokes (theme, settings, kernel, …). */
@@ -132,6 +134,8 @@ export function buildCommands({
 		nb('paste-above', 'Paste cell above', 'Cells'),
 		nb('delete-cell', 'Delete cell(s)', 'Cells'),
 		nb('undo-delete', 'Undo cell delete', 'Cells'),
+		nb('format-cell', 'Format cell(s)', 'Cells'),
+		cmd('format-all', 'Format all cells', 'Cells', () => notebook?.formatAll(), { disabled: !hasNotebook }),
 
 		// ---- Selection -------------------------------------------------------
 		// The bulk ops above (delete / move / change type) already act on the whole
