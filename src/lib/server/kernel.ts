@@ -42,6 +42,8 @@ import { RUST_KERNEL_NAME, ensureRustKernelspec } from './rust';
 import { notebookKernelLanguage, type KernelLanguage } from '$lib/cellLanguage';
 import { CONTROL_COMM_TARGET, RESTART_MAGIC_CODE, controlOp } from './controlMagic';
 import { WIDGETS_SHIM_CODE } from './widgetsShim';
+import { DEBUGGER_HOOK_CODE } from './debugHook';
+import { EOF_REPLY, inputEcho, parseDebugState, type DebugStateView } from '$lib/debugger';
 import { pagePayloadOutputs } from './execPayload';
 import { publish, publishGlobal } from './events';
 import {
@@ -203,6 +205,28 @@ interface NotebookKernel {
 	 * may still be executing the probe.
 	 */
 	stuckProbe: string | null;
+	/**
+	 * The stdin request the running user run waits on, or null. One kernel runs one
+	 * cell, so there is at most one. `answerInput` replies to it, and the run's
+	 * `execute()` clears it when the request is answered or the run ends.
+	 */
+	pendingInput: PendingInput | null;
+	/**
+	 * Where the debugger hook's reports go: set by the running user run for its
+	 * lifetime, so a `{op:'debug'}` comm reaches that run and nothing else. A
+	 * `{op:'debug_end'}` comm passes null: pdb left its prompt for good.
+	 */
+	debugListener: ((state: DebugStateView | null) => void) | null;
+}
+
+/** A stdin request waiting for an answer (see `NotebookKernel.pendingInput`). */
+interface PendingInput {
+	/** The `input_request` msg_id. */
+	id: string;
+	/** The run that waits on it. */
+	run: ActiveRun;
+	/** Send `value` as the `input_reply`. False when the request is no longer pending. */
+	reply: (value: string, opts?: { echo?: boolean }) => boolean;
 }
 
 /**
@@ -237,6 +261,12 @@ interface ActiveRun {
 	 * resolves inside the grace window. Per run, so it can never reach a later one.
 	 */
 	interruptRequested?: boolean;
+	/**
+	 * Set by an interrupt that watched this run after its code was sent. From then
+	 * on every stdin request of this run is answered with EOF at once, so a pdb that
+	 * prompts again cannot hold the stop (see `interruptKernel`).
+	 */
+	interrupting?: boolean;
 }
 
 /** One shared KernelManager hosts every notebook's kernel (N kernels, one host). */
@@ -986,7 +1016,20 @@ function registerControlComm(nbKernel: NotebookKernel, kernel: KernelConnection)
  * fallback covers the pathological "no idle ever arrives" case.
  */
 function handleControlData(nbKernel: NotebookKernel, data: unknown): void {
-	if (controlOp(data) !== 'restart') return;
+	const op = controlOp(data);
+	if (op === 'debug') {
+		// The debugger hook reports where pdb stopped. Only the running user run
+		// listens; a report with no listener (a probe, or a run already over) is
+		// dropped.
+		const state = parseDebugState(data);
+		if (state) nbKernel.debugListener?.(state);
+		return;
+	}
+	if (op === 'debug_end') {
+		nbKernel.debugListener?.(null);
+		return;
+	}
+	if (op !== 'restart') return;
 	const kernel = nbKernel.connection;
 	if (!kernel) return;
 	logInfo('kernel', `%restart_python requested for ${nbKernel.nbPath}`);
@@ -1506,7 +1549,9 @@ async function runSilent(
 			code,
 			silent: true,
 			store_history: false,
-			stop_on_error: false
+			stop_on_error: false,
+			// Nobody can answer Cellar's own code: a stdin request must fail at once.
+			allow_stdin: false
 		});
 		const msgId = (future as { msg?: { header?: { msg_id?: string } } }).msg?.header?.msg_id;
 		if (watch?.answered && msgId) {
@@ -1593,7 +1638,9 @@ async function initKernel(
 		// any kernel; value-only silent degrade when ipywidgets is absent).
 		WIDGETS_SHIM_CODE,
 		// The %restart_python line magic (managed restart via the control comm).
-		RESTART_MAGIC_CODE
+		RESTART_MAGIC_CODE,
+		// The pdb hook that reports where the debugger stopped (see debugHook.ts).
+		DEBUGGER_HOOK_CODE
 	);
 	// Add the project root to sys.path so a notebook in any subfolder can import
 	// project modules (and the `.py` module the export writes at the root). Gated by
@@ -1663,7 +1710,7 @@ async function runCapture(
 		}
 	}
 	try {
-		const future = kernel.requestExecute({ code, silent: true, store_history: false, stop_on_error: false });
+		const future = kernel.requestExecute({ code, silent: true, store_history: false, stop_on_error: false, allow_stdin: false });
 		let out = '';
 		future.onIOPub = (msg) => {
 			const content = msg.content as { name?: string; text?: string };
@@ -1992,7 +2039,9 @@ function getKernel(nbPath: string): Promise<KernelConnection> {
 		activeRuns: new Set(),
 		refreshInFlight: null,
 		execChain: Promise.resolve(),
-		stuckProbe: null
+		stuckProbe: null,
+		pendingInput: null,
+		debugListener: null
 	};
 
 	nbKernel.startPromise = (async () => {
@@ -2611,10 +2660,28 @@ export async function interruptKernel(nbPath?: string | null) {
 	// Only a run whose code was already on the wire when the signal went out can be
 	// surrendered by the kernel.
 	const sentAtSignal = watched.filter((run) => run.sent);
+	// A run that waits for input is stopped with EOF (Ctrl-D) first, not the signal:
+	// ipykernel's pdb catches SIGINT, leaves the debugger and runs the REST of the
+	// cell, while EOF makes pdb quit and `input()` raise. Every watched run is marked,
+	// so a request it makes from now on gets EOF too (see `execute()`). When the run
+	// ends inside the grace window no signal is sent: a late SIGINT could hit
+	// whatever runs next. When it does not end, the signal and its own escalation
+	// follow as for any run.
+	for (const run of sentAtSignal) run.interrupting = true;
+	const waiting = nbKernel.pendingInput;
+	let endedByEof = false;
+	if (kernel && waiting && sentAtSignal.includes(waiting.run) && waiting.reply(EOF_REPLY, { echo: false })) {
+		const deadline = Date.now() + interruptGraceMs();
+		while (watched.some((run) => nbKernel.activeRuns.has(run)) && Date.now() < deadline) {
+			await new Promise((r) => setTimeout(r, INTERRUPT_POLL_MS));
+		}
+		endedByEof = !watched.some((run) => nbKernel.activeRuns.has(run));
+	}
 	// No kernel in hand means nothing was asked, so the escalation runs at once under
 	// the undelivered reason - the same honest verdict a signal that could not be
-	// delivered earns, and for the same reason: the request was never made.
-	const signalled = kernel ? await signalInterrupt(kernel) : false;
+	// delivered earns, and for the same reason: the request was never made. A run
+	// that EOF already ended is settled as delivered: the kernel answered.
+	const signalled = endedByEof ? true : kernel ? await signalInterrupt(kernel) : false;
 	const settled = await settleAfterInterrupt(nbKernel, watched, sentAtSignal, signalled);
 	// A chat run really was stopped, so `idle` (nothing was running) would be false.
 	const stopped = settled === 'idle' && chatAborted ? ('chat' as const) : settled;
@@ -2626,6 +2693,21 @@ export async function interruptKernel(nbPath?: string | null) {
 	// bound above exists to avoid.
 	const conn = kernel ?? nbKernel.connection;
 	return { status: conn?.status ?? ('starting' as const), id: conn?.id ?? null, stopped };
+}
+
+/**
+ * Answer the stdin request notebook `nbPath`'s running cell waits on (`input()`,
+ * `getpass()`, a pdb prompt) with `value`. `id` must name that request: an answer
+ * typed for a prompt that has since gone (answered in another tab, or its run
+ * ended) is refused rather than fed to whatever asks next.
+ *
+ * Only the UI calls this. An agent run never has a request to answer, because
+ * `executeCellRun` runs it without stdin.
+ */
+export function answerInput(nbPath: string | null | undefined, id: string, value: string): boolean {
+	const pending = kernels.get(resolveNb(nbPath))?.pendingInput;
+	if (!pending || pending.id !== id) return false;
+	return pending.reply(value);
 }
 
 /**
@@ -3442,8 +3524,10 @@ export async function execute(
 	nbPath: string,
 	code: string,
 	onEvent: (event: RunStreamEvent) => void,
-	{ internal = false, prepare, timeoutMs, onTimeout }: ExecuteOptions = {}
+	{ internal = false, prepare, timeoutMs, onTimeout, allowStdin = false }: ExecuteOptions = {}
 ): Promise<KernelMessage.IExecuteReplyMsg['content']> {
+	// A Cellar probe never asks for input: nobody could answer it.
+	const stdin = allowStdin && !internal;
 	const abs = resolveNb(nbPath);
 	// `getKernel` creates and registers this notebook's Map entry SYNCHRONOUSLY (or
 	// returns the existing one), so the entry exists the moment this call returns,
@@ -3614,7 +3698,9 @@ export async function execute(
 		// would wedge behind a run that never ran (a permanent deadlock). Cover the whole
 		// post-acquire body so no early throw can escape without releasing.
 		onEvent({ type: 'kernel', id: kernel.id, session });
-		future = kernel.requestExecute({ code, stop_on_error: false });
+		// `allow_stdin` is explicit both ways. @jupyterlab defaults it to true, and a
+		// request nobody answers blocks the kernel for good: that was the pdb bug.
+		future = kernel.requestExecute({ code, stop_on_error: false, allow_stdin: stdin });
 		sent = true;
 		run.sent = true;
 	} catch (err) {
@@ -3788,7 +3874,63 @@ export async function execute(
 	}
 	// A reply or stdin request on any channel is kernel activity: reset the watchdog.
 	future.onReply = () => resetWatchdog();
-	future.onStdin = () => resetWatchdog();
+
+	// --- stdin: input(), getpass(), pdb ----------------------------------------
+	// The kernel blocks in `input()` until an `input_reply` answers its request. The
+	// request is held on the kernel (`pendingInput`) for `answerInput`, and told to
+	// the caller (`input_request`), which shows it in the UI. It ends when it is
+	// answered, or when the run ends while it waits (an interrupt, a restart, the
+	// watchdog): `clearInput` below, then `input_done`, so the input box goes away.
+	// A run that an interrupt watched gets EOF for every request at once instead,
+	// so a pdb that prompts again cannot hold the stop (see `interruptKernel`).
+	let myInput: PendingInput | null = null;
+	const clearInput = () => {
+		if (!myInput) return;
+		const id = myInput.id;
+		if (nbKernel.pendingInput === myInput) nbKernel.pendingInput = null;
+		myInput = null;
+		onEvent({ type: 'input_done', id });
+	};
+	future.onStdin = (msg: KernelMessage.IStdinMessage) => {
+		resetWatchdog();
+		if (msg.header.msg_type !== 'input_request' || settled || aborted) return;
+		const content = msg.content as { prompt?: unknown; password?: unknown };
+		const prompt = typeof content.prompt === 'string' ? content.prompt : '';
+		const password = content.password === true;
+		const header = msg.header as KernelMessage.IInputReplyMsg['parent_header'];
+		const send = (value: string) => future.sendInputReply({ status: 'ok', value }, header);
+		clearInput();
+		if (run.interrupting) {
+			send(EOF_REPLY);
+			return;
+		}
+		const request: PendingInput = {
+			id: msg.header.msg_id,
+			run,
+			reply: (value, { echo = true } = {}) => {
+				if (myInput !== request || settled || aborted) return false;
+				// The echo goes first, so the transcript reads prompt, answer, then what
+				// the kernel prints in response. Never for the EOF an interrupt sends.
+				if (echo) onEvent({ type: 'output', output: { output_type: 'stream', name: 'stdout', text: inputEcho(prompt, value, password) } });
+				clearInput();
+				send(value);
+				resetWatchdog();
+				return true;
+			}
+		};
+		myInput = request;
+		nbKernel.pendingInput = request;
+		onEvent({ type: 'input_request', id: request.id, prompt, password });
+	};
+	// Where pdb stopped, from the debugger hook. Only a run that can answer stdin
+	// can be in the debugger, so only such a run listens.
+	let inDebugger = false;
+	const onDebug = (state: DebugStateView | null) => {
+		if (settled || aborted || (!state && !inDebugger)) return;
+		inDebugger = state !== null;
+		onEvent({ type: 'debug', state });
+	};
+	if (stdin) nbKernel.debugListener = onDebug;
 
 	// Output events carry a real nbformat output object under `output`, so the
 	// caller can both stream them live to the browser AND accumulate them into
@@ -3875,6 +4017,14 @@ export async function execute(
 		// by the settled/aborted guard), so cancel its request rather than let a hung GET
 		// hold a socket for the rest of the probe timeout.
 		probeController?.abort();
+		// The run is over, so no stdin request of it can be answered any more.
+		if (nbKernel.debugListener === onDebug) nbKernel.debugListener = null;
+		try {
+			clearInput();
+			if (inDebugger) onEvent({ type: 'debug', state: null });
+		} catch {
+			/* a caller's handler must not keep the exec lock held */
+		}
 		nbKernel.activeRuns.delete(run);
 		if (!internal) {
 			nbKernel.userRuns -= 1;

@@ -36,6 +36,7 @@
  */
 import { publishGlobal } from './events';
 import type { Actor, QueueEntryView, QueueState, RunningView } from './types';
+import type { DebugStateView, InputRequestView } from '../debugger';
 
 /** Rejection reason handed to a pending run that a restart/interrupt dropped. */
 export class RunCancelled extends Error {
@@ -64,6 +65,10 @@ interface QueueEntry {
 	 * bails before executing. Undefined until the run reports in.
 	 */
 	startedAt?: number;
+	/** The stdin request this run waits on (`noteRunInput`). */
+	input?: InputRequestView;
+	/** Where pdb stopped, while this run is in the debugger (`noteRunDebug`). */
+	debug?: DebugStateView;
 	promise?: Promise<void>;
 	resolve?: () => void;
 	reject?: (err: Error) => void;
@@ -131,7 +136,14 @@ function pendingSnapshot(q: NotebookQueue): QueueEntryView[] {
  * them and quietly miss the third.
  */
 function runningSnapshot(active: QueueEntry): RunningView {
-	return { nb: active.nb, cellId: active.cellId, actor: active.actor, startedAt: active.startedAt };
+	return {
+		nb: active.nb,
+		cellId: active.cellId,
+		actor: active.actor,
+		startedAt: active.startedAt,
+		...(active.input ? { input: active.input } : {}),
+		...(active.debug ? { debug: active.debug } : {})
+	};
 }
 
 /**
@@ -214,6 +226,38 @@ export function noteRunStarted(nb: string, cellId: string, at: number): void {
 	const active = queues.get(nb)?.active;
 	if (!active || active.cellId !== cellId || active.startedAt === at) return;
 	active.startedAt = at;
+	broadcast();
+}
+
+/**
+ * Record the stdin request the run holding `nb`'s kernel now waits on, or null
+ * when it no longer waits. Carried in the snapshot rather than in an event of its
+ * own, for the reason `startedAt` is: a tab that connects, or a notebook that
+ * mounts, while a cell waits for input must still show the input box. A silent
+ * no-op when that cell is not the one holding the kernel. A request whose prompt
+ * is not pdb's is code that pdb ran, so pdb is not at its prompt: the debug
+ * state goes, and pdb's next stop reports again.
+ */
+export function noteRunInput(nb: string, cellId: string, input: InputRequestView | null): void {
+	const active = queues.get(nb)?.active;
+	if (!active || active.cellId !== cellId) return;
+	if ((active.input?.id ?? null) === (input?.id ?? null)) return;
+	if (input) active.input = input;
+	else delete active.input;
+	if (input && active.debug && active.debug.prompt !== input.prompt) delete active.debug;
+	broadcast();
+}
+
+/**
+ * Record where pdb stopped in the run holding `nb`'s kernel, or null when the run
+ * left the debugger. Same snapshot channel and same no-op rule as `noteRunInput`.
+ */
+export function noteRunDebug(nb: string, cellId: string, debug: DebugStateView | null): void {
+	const active = queues.get(nb)?.active;
+	if (!active || active.cellId !== cellId) return;
+	if (!debug && !active.debug) return;
+	if (debug) active.debug = debug;
+	else delete active.debug;
 	broadcast();
 }
 

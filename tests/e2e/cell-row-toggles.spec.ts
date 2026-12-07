@@ -666,6 +666,42 @@ test('a show the server APPLIED whose response is lost claims nothing', async ({
 	}
 });
 
+/**
+ * Only the selected cell shows the mode badge. When the badge made the row one
+ * line too wide, the row wrapped only while its cell was selected. Then a click on
+ * the Run button of the cell below moved the selection on mouse down, the row
+ * above lost its second line, the button moved up 24px before mouse up, and the
+ * browser dropped the click: the cell was selected, and nothing ran. The sweep
+ * covers every width class, because the width where a row just fits depends on
+ * the fonts and on what the row shows.
+ */
+test('selecting a cell never changes its row height, so a click on the cell below is not lost', async ({ page }) => {
+	test.setTimeout(120_000);
+	await openNotebook(page);
+	const code = cellEl(page, CODE);
+	const other = cellEl(page, SQL);
+	const editorOf = (cell: Locator) => cell.locator('[data-testid="static-code"], .cm-content').first();
+	const height = async () => (await code.boundingBox())!.height;
+	try {
+		for (let width = 700; width <= 1400; width += 20) {
+			await page.setViewportSize({ width, height: 900 });
+			await editorOf(code).click();
+			await expect(code.getByTestId('cell-mode')).toHaveAttribute('data-mode', 'edit');
+			const edit = await height();
+			await page.keyboard.press('Escape');
+			await expect(code.getByTestId('cell-mode')).toHaveAttribute('data-mode', 'command');
+			const command = await height();
+			await editorOf(other).click();
+			await expect(code.getByTestId('cell-mode')).toHaveCount(0);
+			const unselected = await height();
+			expect({ edit, command }, `row height at a ${width}px viewport`).toEqual({ edit: unselected, command: unselected });
+		}
+	} finally {
+		await page.keyboard.press('Escape');
+		await page.setViewportSize({ width: 1280, height: 900 });
+	}
+});
+
 test('every control stays reachable inside the card when the row is narrow', async ({ page }) => {
 	await openNotebook(page);
 	const cell = cellEl(page, CODE);

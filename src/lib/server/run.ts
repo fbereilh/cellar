@@ -38,7 +38,7 @@ import { mojoRunsIn, recordMojoRun } from './mojo-session';
 import { executeChatRun, finalizeChatOutputs } from './chat/run-chat';
 import { OutputAccumulator, OUTPUT_FLUSH_MS, type StreamDelta } from './output-accumulator';
 import { registerRunOutputs, unregisterRunOutputs } from './run-output-registry';
-import { noteRunStarted } from './run-queue';
+import { noteRunStarted, noteRunInput, noteRunDebug } from './run-queue';
 import type { Actor, CellOutput, LastRun, SessionId, RunStreamEvent, CellRunResult } from './types';
 
 /**
@@ -270,11 +270,23 @@ export async function executeCellRun({ nb, cellId, actor, source, originId, onEv
 						} else if (ev.type === 'kernel') {
 							session = ev.session;
 							onEvent?.(ev);
+						} else if (ev.type === 'input_request') {
+							// Flush first, so what the cell printed before it asked is on
+							// screen above the input box.
+							acc.flush();
+							noteRunInput(nb, cellId, { id: ev.id, prompt: ev.prompt, password: ev.password });
+						} else if (ev.type === 'input_done') {
+							noteRunInput(nb, cellId, null);
+						} else if (ev.type === 'debug') {
+							noteRunDebug(nb, cellId, ev.state);
 						} else {
 							onEvent?.(ev);
 						}
 					},
-					{ prepare }
+					// Stdin only for a run someone can answer: a user's run from the UI.
+					// An agent run gets `StdinNotImplementedError` at once instead of a
+					// kernel blocked on a prompt nobody sees (see mcp/service.ts runCell).
+					{ prepare, allowStdin: actor === 'user' }
 				);
 				status = reply?.status ?? 'ok';
 				// Only a run that compiled and exited cleanly has declared anything. A

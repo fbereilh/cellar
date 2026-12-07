@@ -4,8 +4,10 @@
 	interface Props {
 		source: string;
 		lang: StaticLang;
+		/** 1-based line pdb is paused on, highlighted like the editor's; null for none. */
+		debugLine?: number | null;
 	}
-	let { source, lang }: Props = $props();
+	let { source, lang, debugLine = null }: Props = $props();
 
 	// Per-line highlighted HTML. Recomputed when the (doc-backed) source changes,
 	// so an agent/MCP edit to a cell whose editor isn't built still updates what the
@@ -39,7 +41,7 @@
 	</div>
 	<div class="cm-static-content">
 		{#each lines as line, i (i)}
-			<div class="cm-static-line">{@html line}</div>
+			<div class="cm-static-line" class:cellar-debug-line={debugLine === i + 1} data-testid={debugLine === i + 1 ? 'debug-line' : undefined}>{@html line}</div>
 		{/each}
 	</div>
 </div>

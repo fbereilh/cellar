@@ -16,6 +16,7 @@ import type { ImportChangeStamps } from './importBindings';
 import type { ExportHazard } from '../exportHazard';
 import type { ExportLanguage, OtherModuleView } from '../exportRole';
 import type { NotebookLanguage } from '../cellLanguage';
+import type { DebugStateView, InputRequestView } from '../debugger';
 
 export type { ImportChangeStamps };
 
@@ -440,12 +441,24 @@ export type RunStreamEvent =
 	| { type: 'kernel'; id: string; session: SessionId }
 	| { type: 'status'; execution_state: string }
 	| { type: 'output'; output: CellOutput; index?: number }
-	| { type: 'done'; status: string; execution_count: number | null; session: SessionId };
+	| { type: 'done'; status: string; execution_count: number | null; session: SessionId }
+	/** The kernel asked for a line of input (`input()`, `getpass()`, pdb). */
+	| ({ type: 'input_request' } & InputRequestView)
+	/** That request is over: answered, or its run ended while it waited. */
+	| { type: 'input_done'; id: string }
+	/** Where pdb stopped (from the debugger hook), or null when the run stops debugging. */
+	| { type: 'debug'; state: DebugStateView | null };
 
 /** Options for a single `execute()` call. */
 export interface ExecuteOptions {
 	/** A Cellar-issued probe (inspect/databricks): excluded from execs_this_session. */
 	internal?: boolean;
+	/**
+	 * Let the kernel ask for input. Only a user run from the UI sets it: someone is
+	 * there to answer. Without it `input()` and pdb raise `StdinNotImplementedError`
+	 * at once, which is what an agent run and every Cellar probe need.
+	 */
+	allowStdin?: boolean;
 	/**
 	 * Work that must happen against the started kernel BEFORE this run claims the
 	 * exec lock - the Mojo `%%mojo` pre-flight (`ensureMojoMagic`). It runs inside the
@@ -541,6 +554,10 @@ export interface RunningView {
 	 * must render the run without an elapsed rather than inventing an origin.
 	 */
 	startedAt?: number;
+	/** The stdin request this run waits on, if any. The UI shows it as an input box. */
+	input?: InputRequestView;
+	/** Where pdb stopped, while this run is in the debugger. The UI shows a debugger panel. */
+	debug?: DebugStateView;
 }
 
 /** The whole kernel-queue state (broadcast + the `run_queue` MCP tool). */
