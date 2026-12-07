@@ -540,6 +540,9 @@
 	// snapshot (`RunningView.input` / `.debug`), so a tab that connects mid-prompt
 	// still shows the input box. Null when nothing of ours waits.
 	let stdin = $state<{ cellId: string; input: InputRequestView | null; debug: DebugStateView | null } | null>(null);
+	// The input request that last opened its collapsed cell. A cell opens once per
+	// request, so a user who collapses it again while the prompt waits keeps it closed.
+	let expandedForInputId: string | null = null;
 
 	// `runningId` and `runningSince` are ONE fact and must move together — a stale
 	// `runningSince` would time the wrong run. These two are the ONLY writers of
@@ -2060,6 +2063,10 @@
 			running?.cellId && (running.input || running.debug)
 				? { cellId: running.cellId, input: running.input ?? null, debug: running.debug ?? null }
 				: null;
+		if (stdin?.input && stdin.input.id !== expandedForInputId && findCell(stdin.cellId)) {
+			expandedForInputId = stdin.input.id;
+			if (cellCollapsed[stdin.cellId]) setCellCollapsed(stdin.cellId, false);
+		}
 		if (running?.cellId) {
 			if (findCell(running.cellId)) markRunning(running.cellId, running.startedAt ?? null);
 		} else if (runningId) {

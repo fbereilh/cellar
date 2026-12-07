@@ -87,9 +87,9 @@ describe('debugLocation', () => {
  * function named `run_code` - and feeds pdb its commands on stdin. A fake `comm`
  * module records what the hook reports.
  */
+const hasPython3 = spawnSync('python3', ['--version'], { encoding: 'utf8' }).status === 0;
+
 function runHook(cell: string, commands: string[], { breakpointhook = false } = {}) {
-	const py = spawnSync('python3', ['--version'], { encoding: 'utf8' });
-	if (py.status !== 0) return null;
 	const dir = mkdtempSync(join(tmpdir(), 'cellar-dbghook-'));
 	const cellFile = join(dir, 'cell.py');
 	writeFileSync(cellFile, cell);
@@ -143,15 +143,14 @@ print('PROMPTS', json.dumps(sorted(set(r['prompt'] for r in reports if r['op'] =
 	};
 }
 
-describe('the debugger hook in real pdb', () => {
+describe.skipIf(!hasPython3)('the debugger hook in real pdb', () => {
 	it('steps a cell line by line, reports each stop, and steps into a cell function', () => {
 		const cell = ['def area(w, h):', '    a = w * h', '    return a', 'x = 3', 'import pdb; pdb.set_trace()', 'y = area(x, 4)', 'z = y + 1', ''].join('\n');
 		// Python 3.13 stops ON the set_trace() line, earlier versions on the next one.
 		const probe = runHook(cell, ['c']);
-		if (!probe) return; // no python3 on this machine
 		expect(probe.reports, probe.out).not.toBeNull();
 		const onTraceLine = probe.reports![0][1] === 5;
-		const r = runHook(cell, [...(onTraceLine ? ['n'] : []), 's', 'n', 'n', 'n', 'n', 'c'])!;
+		const r = runHook(cell, [...(onTraceLine ? ['n'] : []), 's', 'n', 'n', 'n', 'n', 'c']);
 		// Each stop is a line the user wrote. Plain pdb would stop at a --Return-- and
 		// a --Call-- between two statements, and walk into run_code: the hook hides
 		// those, so `n` from one statement lands on the next.
@@ -172,7 +171,6 @@ describe('the debugger hook in real pdb', () => {
 
 	it('reports again after a command that keeps pdb at its prompt', () => {
 		const r = runHook(['x = 1', 'import pdb; pdb.set_trace()', 'y = 2', ''].join('\n'), ['p x', 'c']);
-		if (!r) return;
 		const lines = r.reports!.map(([, line]) => line);
 		expect(lines).toHaveLength(2);
 		expect(lines[1]).toBe(lines[0]);
@@ -183,16 +181,14 @@ describe('the debugger hook in real pdb', () => {
 	it('reports the end of the debug session when pdb continues or quits, and a later stop again', () => {
 		const cell = ['x = 1', 'import pdb; pdb.set_trace()', 'y = 2', 'import pdb; pdb.set_trace()', 'z = 3', ''].join('\n');
 		const r = runHook(cell, ['c', 'p x', 'c']);
-		if (!r) return;
 		// The second stop reports again, after the first one ended.
 		expect(r.ops, r.out).toEqual(['debug', 'debug_end', 'debug', 'debug', 'debug_end']);
 		const q = runHook(['x = 1', 'import pdb; pdb.set_trace()', 'y = 2', ''].join('\n'), ['q']);
-		expect(q!.ops, q!.out).toEqual(['debug', 'debug_end']);
+		expect(q.ops, q.out).toEqual(['debug', 'debug_end']);
 	});
 
 	it("gives breakpoint() back to pdb when ipykernel pointed it at debugpy", () => {
 		const r = runHook(['x = 1', 'breakpoint()', 'y = 2', ''].join('\n'), ['c'], { breakpointhook: true });
-		if (!r) return;
 		expect(r.out).toContain('HOOK True');
 		expect(r.out).not.toContain('DEBUGPY');
 		expect(r.reports!.map(([, , inCell]) => inCell)).toEqual([true]);

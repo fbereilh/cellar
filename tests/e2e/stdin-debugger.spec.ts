@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { scrollToBottom } from './notebook-scroll';
 import { runtimeAvailable, bootCellar, killCellar, REPO, removeWorkspace, MCP_CALL_TIMEOUT_MS } from './harness';
 
 /**
@@ -43,7 +44,8 @@ const NOTEBOOK = {
 		code('looper', ['import pdb; pdb.set_trace()', 'import time', 'for _ in range(400):', '    time.sleep(0.05)', 'looper_finished = True'].join('\n')),
 		code('marker', 'marker_ran = 42'),
 		code('stepin', ['breakpoint()', "who = input('Who? ')", "print('got', who)"].join('\n')),
-		code('contin', ['breakpoint()', 'x = 1', "pet = input('Pet? ')", "print('pet', pet)"].join('\n'))
+		code('contin', ['breakpoint()', 'x = 1', "pet = input('Pet? ')", "print('pet', pet)"].join('\n')),
+		code('folded', ['import pdb; pdb.set_trace()', "print('folded done')"].join('\n'))
 	]
 };
 
@@ -329,5 +331,29 @@ test('a plain input() reached from pdb shows no debugger panel, after Next or Co
 	await q.getByTestId('stdin-input').press('Enter');
 	await expect(cell(page, 'contin').getByTestId('output')).toContainText('pet cat', { timeout: 30_000 });
 	await expect(q).toBeHidden();
+	await settle(page);
+});
+
+test('a collapsed cell opens when it asks for input, and stays open after the run', async ({ page }) => {
+	test.setTimeout(120_000);
+	await open(page);
+	// The last cell: earlier tests' outputs can push it out of the rendered window.
+	await scrollToBottom(page);
+	const card = cell(page, 'folded');
+	const toggle = card.getByTestId('cell-collapse-toggle');
+	await toggle.click();
+	await expect(toggle).toHaveAttribute('data-collapsed', 'true');
+
+	await run(page, 'folded');
+	await expect(toggle).toHaveAttribute('aria-expanded', 'true', { timeout: 60_000 });
+	const p = panel(page, 'folded');
+	await expect(p.getByTestId('stdin-prompt')).toBeVisible();
+	await expect(p.getByTestId('debugger-status')).toHaveText(/Paused at line [12]/);
+	await expect(card.getByTestId('debug-line')).toBeVisible();
+
+	await p.getByTestId('debugger-continue').click();
+	await expect(card.getByTestId('output')).toContainText('folded done', { timeout: 30_000 });
+	await expect(p).toBeHidden();
+	await expect(toggle).toHaveAttribute('aria-expanded', 'true');
 	await settle(page);
 });
