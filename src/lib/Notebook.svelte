@@ -14,6 +14,7 @@
 	import type { StalenessEntry } from '$lib/staleness';
 	import type { CellChangeStatus } from '$lib/gitdiff';
 	import type { CellHighlight } from '$lib/searchHighlight';
+	import type { DebugStateView, InputRequestView } from '$lib/debugger';
 	import type { KernelIntrospectHandle } from '$lib/kernelIntrospect';
 	import type { CollapsedRecord } from '$lib/cellCollapse';
 	import type { ExtractedCodeBlock } from '$lib/codeBlockExtract';
@@ -65,6 +66,13 @@
 		runningSince?: number | null;
 		/** cell id → 1-based position in this notebook's kernel run queue */
 		queued?: Record<string, number>;
+		/**
+		 * The running cell's stdin request and pdb state, from the run-queue
+		 * snapshot. Handed to that cell only.
+		 */
+		stdin?: { cellId: string; input: InputRequestView | null; debug: DebugStateView | null } | null;
+		/** Answer the running cell's stdin request. Resolves false when it was refused. */
+		onAnswerInput?: (id: string, value: string) => Promise<boolean>;
 		/**
 		 * Whether a sequential bulk run (Run all / above / below / stale) of THIS
 		 * notebook is still working through its cells. `runningId`/`queued` both go
@@ -325,6 +333,8 @@
 		runningId,
 		runningSince = null,
 		queued = {},
+		stdin = null,
+		onAnswerInput,
 		bulkRunning = false,
 		activeId = null,
 		selectedIds = EMPTY_SELECTION,
@@ -1333,6 +1343,9 @@
 				running={runningId === cell.id}
 				runStartedAt={runningId === cell.id ? runningSince : null}
 				queuedPosition={queued[cell.id] ?? null}
+				stdinInput={stdin && stdin.cellId === cell.id ? stdin.input : null}
+				debugState={stdin && stdin.cellId === cell.id ? stdin.debug : null}
+				{onAnswerInput}
 				active={activeId === cell.id}
 				selected={selectedIds.has(cell.id)}
 				{keyMode}

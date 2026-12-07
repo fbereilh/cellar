@@ -81,6 +81,7 @@
 		type CollapsedRecord
 	} from '$lib/cellCollapse';
 	import type { CellView, CellOutput, CellType, LogicalCellType, Actor, RunningView, QueueEntryView, LastRun, CellarNamespace, PublishedEvent } from '$lib/server/types';
+	import type { DebugStateView, InputRequestView } from '$lib/debugger';
 	import type { CellActivation, UICell, KeyMode, FoldRegistryHandle, JumpOptions, NumberingRegistryHandle, NotebookApiHandle, CellRegisterApi } from '$lib/types';
 	import type { BlameLine } from '$lib/server/git';
 	import type { ClientEvent } from '$lib/events-client';
@@ -535,6 +536,10 @@
 	// start is genuinely unknown (a pre-`startedAt` snapshot); the cell then renders
 	// as running with no clock rather than inventing an origin.
 	let runningSince = $state<number | null>(null);
+	// The running cell's stdin request and pdb state, mirrored from the run-queue
+	// snapshot (`RunningView.input` / `.debug`), so a tab that connects mid-prompt
+	// still shows the input box. Null when nothing of ours waits.
+	let stdin = $state<{ cellId: string; input: InputRequestView | null; debug: DebugStateView | null } | null>(null);
 
 	// `runningId` and `runningSince` are ONE fact and must move together — a stale
 	// `runningSince` would time the wrong run. These two are the ONLY writers of
@@ -549,6 +554,25 @@
 	function clearRunning() {
 		runningId = null;
 		runningSince = null;
+	}
+
+	/**
+	 * Answer the running cell's stdin request `id` with `value` (a line for
+	 * `input()`, a pdb command). False when the server refused it: the prompt has
+	 * gone (answered in another tab, or its run ended). The input box itself goes
+	 * away through the next run-queue snapshot, which is the one source of truth.
+	 */
+	async function answerInput(id: string, value: string): Promise<boolean> {
+		try {
+			const res = await fetch('/api/kernel/input', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ path, id, value })
+			});
+			return res.ok;
+		} catch {
+			return false;
+		}
 	}
 
 	// Cells of THIS notebook waiting in ITS kernel's FIFO → their 1-based
@@ -2032,6 +2056,10 @@
 		// (the sub-ms window before the run reports in) leaves the start unknown and the
 		// cell renders running with no clock.
 		const running = ev.running?.find((r) => r.nb === canonicalId) ?? null;
+		stdin =
+			running?.cellId && (running.input || running.debug)
+				? { cellId: running.cellId, input: running.input ?? null, debug: running.debug ?? null }
+				: null;
 		if (running?.cellId) {
 			if (findCell(running.cellId)) markRunning(running.cellId, running.startedAt ?? null);
 		} else if (runningId) {
@@ -5297,6 +5325,8 @@
 			runningId={runningId}
 			{runningSince}
 			{queued}
+			stdin={stdin && stdin.cellId === runningId ? stdin : null}
+			onAnswerInput={answerInput}
 			{bulkRunning}
 			{activeId}
 			{selectedIds}

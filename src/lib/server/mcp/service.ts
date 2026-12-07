@@ -93,7 +93,7 @@ import {
 } from '../checkpoints';
 import { computeHandles, resolveCellId } from './cellHandle';
 import { forgetSessionActivity } from './userActivity';
-import type { CellView, CellOutput, NotebookView, SessionId, LogicalCellType, QueueState } from '../types';
+import type { CellView, CellOutput, NotebookView, SessionId, LogicalCellType, QueueState, RunningView } from '../types';
 
 // Output tiering caps (chars). Reads summarize; get_full_output is medium by
 // default and only returns everything on explicit size=full.
@@ -2815,16 +2815,27 @@ export function setHideInput(id: string, hidden: boolean | null | undefined, nb?
  * agent can find its own slice; a notebook with no active/pending run is absent
  * (its queue is empty). Reads only; never boots a kernel.
  */
+/**
+ * The running cell as an agent sees it. The stdin request and the pdb state stay
+ * behind: the debugger's locals are the user's data (a hidden cell's included),
+ * and an agent cannot answer the prompt anyway. It learns only THAT the cell waits
+ * for the user, which is why its own run behind it does not start.
+ */
+function agentRunningView(running: RunningView, h: (id: string) => string): Record<string, unknown> {
+	const { input, debug: _debug, ...rest } = running;
+	return { ...rest, cellId: h(running.cellId), ...(input ? { waiting_for_input: true } : {}) };
+}
+
 export function getRunQueue(sessionId?: string) {
 	const workingAbs = targetFor(sessionId);
 	const byAbs = queuesByNotebook();
-	const notebooks: Record<string, QueueState> = {};
+	const notebooks: Record<string, { running: Record<string, unknown> | null; queue: QueueState['queue'] }> = {};
 	for (const [abs, state] of Object.entries(byAbs)) {
 		// Each entry's cellId is emitted as that notebook's short handle so the agent
 		// can pass it straight back to run_cell / read_cells.
 		const h = handleFn(abs);
 		notebooks[workspaceRelative(abs)] = {
-			running: state.running ? { ...state.running, cellId: h(state.running.cellId) } : null,
+			running: state.running ? agentRunningView(state.running, h) : null,
 			queue: state.queue.map((e) => ({ ...e, cellId: h(e.cellId) }))
 		};
 	}
@@ -2979,13 +2990,28 @@ export async function runCell(
 		// here is what keeps the two tools agreeing on what the flag withholds.
 		// Whether a hidden cell may RUN is unchanged; only the raster stays behind.
 		const images = opts.skipImages || isHidden(cell) ? { images: [], omitted: [] } : buildImageBlocks(imageRefs(outputs));
-		return { id: outId, status, ran_this_session: isLiveSession(session, currentSessionId(nb)), ...(kernelDown ? { kernel_unavailable: true } : {}), ...staleAnnotation, ...queuedInfo, ...hiddenNote, outputs: outputs.map((o) => summarizeOutput(o, READ_CAP)), ...imageFields(images) };
+		return { id: outId, status, ran_this_session: isLiveSession(session, currentSessionId(nb)), ...(kernelDown ? { kernel_unavailable: true } : {}), ...staleAnnotation, ...queuedInfo, ...hiddenNote, ...stdinNote(outputs), outputs: outputs.map((o) => summarizeOutput(o, READ_CAP)), ...imageFields(images) };
 	} finally {
 		// Hand the kernel to the next queued run only once this one has persisted and
 		// broadcast, so the wire order stays run:end → run:start. Running on EVERY exit
 		// path (the pre-wait gap included) is what closes the slot leak.
 		ticket.done();
 	}
+}
+
+/**
+ * An agent run has no stdin (`executeCellRun` runs it with `allowStdin` off), so a
+ * cell that asks for input - `input()`, `getpass()`, `pdb.set_trace()`,
+ * `breakpoint()` - fails at once with `StdinNotImplementedError` instead of
+ * blocking the kernel on a prompt nobody can answer. Say what that error means,
+ * since ipykernel's own text speaks of a "frontend".
+ */
+export const STDIN_REFUSED_NOTE =
+	'this cell asked for user input (input(), getpass, pdb or breakpoint()). An agent run cannot answer input, so the kernel refused it. Ask the user to run the cell in Cellar: an input box appears under it there.';
+
+function stdinNote(outputs: CellOutput[]): { note?: string } {
+	const refused = outputs.some((o) => o.output_type === 'error' && o.ename === 'StdinNotImplementedError');
+	return refused ? { note: STDIN_REFUSED_NOTE } : {};
 }
 
 /**

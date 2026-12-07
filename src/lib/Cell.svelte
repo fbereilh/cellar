@@ -21,6 +21,8 @@
 	import { scrollParent, stickyTopInset } from '$lib/scrollPane';
 	import { directiveCommentHighlight } from '$lib/directiveComment';
 	import StaticCode from '$lib/StaticCode.svelte';
+	import StdinPanel from '$lib/StdinPanel.svelte';
+	import type { DebugStateView, InputRequestView } from '$lib/debugger';
 	import { rustLanguage, type StaticLang } from '$lib/staticHighlight';
 	import DataFrameGrid from '$lib/DataFrameGrid.svelte';
 	import { parseDataFrameHtml } from '$lib/dataframeHtml';
@@ -77,6 +79,7 @@
 	import { relativeTime, formatDuration, formatElapsed } from '$lib/relativeTime';
 	import { nowMs, subscribeNow, runNowMs, subscribeRunNow } from '$lib/now.svelte';
 	import { cmSearchHighlight, setCmSearch, activeCmMatch } from '$lib/cmSearchHighlight';
+	import { cmDebugLine, setDebugLine } from '$lib/cmDebugLine';
 	import { kernelCompletion, tabStartsCompletion } from '$lib/kernelCompletion';
 	import { FOUR_SPACE_INDENT, dedentLines, hasSelection, indentAtCaret } from '$lib/editorIndent';
 	import { kernelDocTooltip, docTooltipOpen, showKernelDocs } from '$lib/kernelDocTooltip';
@@ -241,6 +244,12 @@
 		searchRegex?: boolean;
 		/** This cell's highlight payload (present iff it has ≥1 match), or null. */
 		searchHighlight?: CellHighlight | null;
+		/** The stdin request this running cell waits on (`input()`, a pdb prompt), or null. */
+		stdinInput?: InputRequestView | null;
+		/** Where pdb stopped in this running cell, or null when it is not in the debugger. */
+		debugState?: DebugStateView | null;
+		/** Answer this cell's stdin request. Resolves false when it was refused. */
+		onAnswerInput?: (id: string, value: string) => Promise<boolean>;
 		/**
 		 * This notebook's handle on its live kernel, for Tab completion and the
 		 * Shift+Tab documentation tooltip. Undefined when the notebook has none to
@@ -314,6 +323,9 @@
 		searchWholeWord = false,
 		searchRegex = false,
 		searchHighlight = null,
+		stdinInput = null,
+		debugState = null,
+		onAnswerInput,
 		kernelIntrospect,
 		onRegister,
 		onMeasure,
@@ -397,6 +409,35 @@
 	// Only a plain Python code cell takes a formatter - never markdown, raw, SQL,
 	// chat, or a Mojo or Rust notebook's code - so only it shows the Format button.
 	const isFormattable = $derived(isPythonCodeCell(cell, notebookLanguage));
+
+	// ---- stdin and the pdb debugger --------------------------------------------
+	// Both arrive with the run-queue snapshot and belong to the running cell only.
+	const showStdin = $derived(isRunnable && running && !!(stdinInput || debugState));
+	// "Paused" follows the prompt, but is held for a moment after it goes, so one
+	// step (prompt answered, new prompt a few ms later) does not blink the status
+	// to "Running" and the line highlight off and on again.
+	let debugPaused = $state(false);
+	$effect(() => {
+		if (running && stdinInput && debugState) {
+			debugPaused = true;
+			return;
+		}
+		const t = setTimeout(() => (debugPaused = false), 250);
+		return () => clearTimeout(t);
+	});
+	// The paused line, in THIS cell's own source: only when pdb stopped in the cell's
+	// own code (a library frame is named in the panel instead), and only in a plain
+	// Python cell, whose source is what the kernel ran line for line.
+	const debugLine = $derived(
+		debugPaused && debugState?.inCell && isPythonCodeCell(cell, notebookLanguage) ? debugState.line : null
+	);
+	// The built editor paints it through `cmDebugLine`; the static stand-in takes it
+	// as a prop. Re-sent when the editor is built mid-session.
+	$effect(() => {
+		const line = debugLine;
+		if (!editorBuilt || !view) return;
+		view.dispatch({ effects: setDebugLine.of(line) });
+	});
 	// The logical cell type the type menu speaks: code | sql | chat | markdown | raw.
 	const logicalType = $derived(logicalCellType(cell));
 	const TYPE_LABELS: Record<LogicalCellType, string> = {
@@ -1140,6 +1181,30 @@
 		ro.observe(el);
 		return () => ro.disconnect();
 	});
+	// While the cell waits for input, its output is a conversation with pdb or the
+	// program: keep a contracted output box on its newest line, as a terminal does,
+	// so each step's answer is in view above the prompt. Scrolling up to read back
+	// lets go; scrolling back to the bottom takes hold again.
+	$effect(() => {
+		const el = outputScrollEl;
+		const inner = outputInner;
+		if (!el || !inner || !showStdin || !scrolled) return;
+		let followTail = true;
+		const onScroll = () => {
+			followTail = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+		};
+		const stick = () => {
+			if (followTail) el.scrollTop = el.scrollHeight;
+		};
+		stick();
+		el.addEventListener('scroll', onScroll, { passive: true });
+		const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(stick);
+		ro?.observe(inner);
+		return () => {
+			el.removeEventListener('scroll', onScroll);
+			ro?.disconnect();
+		};
+	});
 	function toggleScrolled() {
 		onSetScrolled?.(cell.id, !scrolled);
 	}
@@ -1748,6 +1813,8 @@
 					EDITOR_THEME,
 					// Find-in-page match highlighting (Search P4), driven by `setCmSearch`.
 					cmSearchHighlight,
+					// The line pdb is paused on, driven by `setDebugLine` (below).
+					cmDebugLine,
 					// Live-kernel introspection: Tab completion that knows the running
 					// namespace, and the Shift+Tab documentation tooltip. Both read
 					// `kernelIntrospectFor()` per use rather than capturing it, because an
@@ -3124,7 +3191,7 @@
 					     then left the DOM, and the view sat on a later cell. -->
 					<!-- svelte-ignore a11y_no_static_element_interactions -->
 					<div onpointerdown={summonEditorAt} style:overflow-anchor="none" data-testid="static-code">
-						<StaticCode source={liveSource} lang={staticLang} />
+						<StaticCode source={liveSource} lang={staticLang} {debugLine} />
 					</div>
 				{/if}
 			</div>
@@ -3215,6 +3282,11 @@
 					</div>
 				</div>
 			</div>
+		{/if}
+		{#if showStdin && !cellCollapsed && onAnswerInput}
+			<!-- The kernel waits for a line from this cell (input(), getpass, pdb).
+			     Under the output, so the prompt sits right after what it follows. -->
+			<StdinPanel input={stdinInput} debug={debugState} paused={debugPaused} onAnswer={onAnswerInput} />
 		{/if}
 	</div>
 </div>
