@@ -2846,24 +2846,29 @@
 				</span>
 			{/if}
 			<div class="ml-auto flex items-center gap-1">
-				<!-- Mode indicator for the selected cell: pencil = edit, dot = command. -->
-
-				{#if active}
-					<span
-						class="mr-1 flex items-center gap-1 text-[10px] font-medium uppercase tracking-wide {editing ? 'text-success' : 'text-info'}"
-						data-testid="cell-mode"
-						data-mode={keyMode}
-						title={editing ? 'Edit mode - Esc for command mode' : 'Command mode - Enter to edit'}
-					>
-						{#if editing}
-							<svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9" /><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
-							edit
-						{:else}
-							<svg class="h-3 w-3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="6" /></svg>
-							cmd
-						{/if}
+				<!-- Mode indicator for the selected cell: pencil = edit, dot = command.
+				     EVERY cell reserves its width, and both labels share one grid cell, so
+				     the row is as wide selected or not, in either mode. Before, only the
+				     selected cell had the badge, and in a row that just fit, it pushed the
+				     right-hand group onto a second line. A click on another cell then moved
+				     the selection on mouse down, the row lost that line, everything below
+				     moved up 24px before mouse up, and the browser dropped the click. -->
+				<span
+					class="mr-1 grid justify-items-end text-[10px] font-medium uppercase tracking-wide {!active ? 'invisible' : editing ? 'text-success' : 'text-info'}"
+					data-testid={active ? 'cell-mode' : undefined}
+					data-mode={active ? keyMode : undefined}
+					title={!active ? undefined : editing ? 'Edit mode - Esc for command mode' : 'Command mode - Enter to edit'}
+					aria-hidden={active ? undefined : 'true'}
+				>
+					<span class="col-start-1 row-start-1 flex items-center gap-1 {editing ? '' : 'invisible'}">
+						<svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9" /><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
+						edit
 					</span>
-				{/if}
+					<span class="col-start-1 row-start-1 flex items-center gap-1 {editing ? 'invisible' : ''}">
+						<svg class="h-3 w-3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="6" /></svg>
+						cmd
+					</span>
+				</span>
 				<!-- Insert a fresh code cell directly above / below this one. The per-cell
 				     analogue of the hover-between "+" and the `a`/`b` shortcuts; all three
 				     go through the one positional-insert path. Deliberately HARDWIRED to

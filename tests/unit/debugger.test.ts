@@ -104,6 +104,9 @@ def create_comm(target_name=None, data=None):
     return _C()
 comm.create_comm = create_comm
 sys.modules['comm'] = comm
+# IPython sets sys.ps1 in every kernel. Python 3.14's pdb asks to confirm a quit
+# that would end the process only when sys.ps1 is missing, so the kernel never asks.
+sys.ps1 = 'In : '
 def debugpy_breakpointhook(*a, **k):
     print('DEBUGPY')
 if ${breakpointhook ? 'True' : 'False'}:

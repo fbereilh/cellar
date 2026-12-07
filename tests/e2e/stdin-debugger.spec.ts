@@ -235,7 +235,9 @@ test('a cell run while another waits for input queues, and runs once the prompt 
 
 	await expect(cell(page, 'marker').getByTestId('queued-indicator')).toBeHidden({ timeout: 30_000 });
 	await settle(page);
-	expect(await kernelNames(page)).toContain('marker_ran');
+	// The Variables sidebar refreshes after each run, and the route answers busy
+	// while that probe runs, so poll.
+	await expect.poll(() => kernelNames(page), { timeout: 30_000 }).toContain('marker_ran');
 });
 
 test('Restart while pdb waits clears the prompt and leaves a working kernel', async ({ page }) => {
