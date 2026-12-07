@@ -41,7 +41,9 @@ const NOTEBOOK = {
 		),
 		code('asker', ['import getpass', "who = input('Name? ')", "pw = getpass.getpass('Password: ')", "print('hi', who, len(pw))"].join('\n')),
 		code('looper', ['import pdb; pdb.set_trace()', 'import time', 'for _ in range(400):', '    time.sleep(0.05)', 'looper_finished = True'].join('\n')),
-		code('marker', 'marker_ran = 42')
+		code('marker', 'marker_ran = 42'),
+		code('stepin', ['breakpoint()', "who = input('Who? ')", "print('got', who)"].join('\n')),
+		code('contin', ['breakpoint()', 'x = 1', "pet = input('Pet? ')", "print('pet', pet)"].join('\n'))
 	]
 };
 
@@ -283,5 +285,47 @@ test('an agent run that asks for input ends at once and says why', async ({ page
 	expect(JSON.stringify(result.outputs)).toContain('StdinNotImplementedError');
 	// Nothing waits: the UI shows no prompt, and the kernel is free.
 	await expect(panel(page, 'asker')).toHaveCount(0);
+	await settle(page);
+});
+
+test('a plain input() reached from pdb shows no debugger panel, after Next or Continue', async ({ page }) => {
+	test.setTimeout(150_000);
+	await open(page);
+
+	// Next over a line that calls input(): pdb runs the line, so the prompt is input()'s own.
+	await run(page, 'stepin');
+	const p = panel(page, 'stepin');
+	await expect(p.getByTestId('debugger-status')).toHaveText('Paused at line 1', { timeout: 60_000 });
+	await p.getByTestId('debugger-next').click();
+	await expect(p.getByTestId('debugger-status')).toHaveText('Paused at line 2');
+	await p.getByTestId('debugger-next').click();
+	await expect(p.getByTestId('stdin-prompt')).toHaveText('Who?', { timeout: 30_000 });
+	await expect(p.getByTestId('debugger-next')).toHaveCount(0);
+	await expect(p.getByText(/Paused at/)).toHaveCount(0);
+	await expect(cell(page, 'stepin').getByTestId('debug-line')).toHaveCount(0);
+	await shot(page, 'stepin', 'input-after-next.png');
+	await p.getByTestId('stdin-input').fill('Ada');
+	await p.getByTestId('stdin-input').press('Enter');
+	// pdb pauses again on the next line, and the panel comes back.
+	await expect(p.getByTestId('debugger-status')).toHaveText('Paused at line 3', { timeout: 30_000 });
+	await p.getByTestId('debugger-continue').click();
+	await expect(cell(page, 'stepin').getByTestId('output')).toContainText('got Ada', { timeout: 30_000 });
+	await expect(p).toBeHidden();
+	await settle(page);
+
+	// Continue, then a later input(): the old pdb state must not come back.
+	await run(page, 'contin');
+	const q = panel(page, 'contin');
+	await expect(q.getByTestId('debugger-status')).toHaveText('Paused at line 1', { timeout: 60_000 });
+	await q.getByTestId('debugger-continue').click();
+	await expect(q.getByTestId('stdin-prompt')).toHaveText('Pet?', { timeout: 30_000 });
+	await expect(q.getByTestId('debugger-next')).toHaveCount(0);
+	await expect(q.getByTestId('debugger-local')).toHaveCount(0);
+	await expect(cell(page, 'contin').getByTestId('debug-line')).toHaveCount(0);
+	await shot(page, 'contin', 'input-after-continue.png');
+	await q.getByTestId('stdin-input').fill('cat');
+	await q.getByTestId('stdin-input').press('Enter');
+	await expect(cell(page, 'contin').getByTestId('output')).toContainText('pet cat', { timeout: 30_000 });
+	await expect(q).toBeHidden();
 	await settle(page);
 });
