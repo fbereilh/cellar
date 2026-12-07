@@ -101,19 +101,19 @@ const h = vi.hoisted(() => {
 				});
 				return;
 			}
-			if (inPdb && v !== 'c') {
-				queueMicrotask(() => {
-					f.out(`ran ${v}\n`);
-					f.ask(prompt);
-				});
-				return;
-			}
-			// pdb continues, and the rest of the cell calls input().
-			if (inPdb && code.includes('# THEN_ASK')) {
+			// pdb runs code that calls input(): Continue, or Next over that line.
+			if (inPdb && code.includes('# THEN_ASK') && (v === 'c' || v === 'n')) {
 				inPdb = false;
 				queueMicrotask(() => {
 					f.out('continued\n');
 					f.ask('Name? ');
+				});
+				return;
+			}
+			if (inPdb && v !== 'c') {
+				queueMicrotask(() => {
+					f.out(`ran ${v}\n`);
+					f.ask(prompt);
 				});
 				return;
 			}
@@ -334,14 +334,15 @@ describe('a user run answers input from the UI', () => {
 		const runP = startRun(c, 'breakpoint()  # PDB');
 		await until(() => !!running()?.input, 'the pdb prompt');
 		const control = h.targets.get('cellar.control')!;
-		control({}, { content: { data: { op: 'debug', file: '/tmp/cell.py', line: 3, func: '<module>', in_cell: true, locals: [{ name: 'x', type: 'int', value: '1' }] } } });
+		control({}, { content: { data: { op: 'debug', file: '/tmp/cell.py', line: 3, func: '<module>', in_cell: true, locals: [{ name: 'x', type: 'int', value: '1' }], prompt: '(Pdb) ' } } });
 		expect(running()!.debug).toEqual({
 			file: '/tmp/cell.py',
 			line: 3,
 			func: '<module>',
 			inCell: true,
 			locals: [{ name: 'x', type: 'int', value: '1' }],
-			localsTruncated: false
+			localsTruncated: false,
+			prompt: '(Pdb) '
 		});
 		// A malformed report is dropped, never forwarded.
 		control({}, { content: { data: { op: 'debug', line: 'three' } } });
@@ -351,8 +352,24 @@ describe('a user run answers input from the UI', () => {
 		await runP;
 		expect(running()).toBeNull();
 		// A late report with no run to own it reaches nobody.
-		control({}, { content: { data: { op: 'debug', file: '/tmp/cell.py', line: 4, func: '<module>', in_cell: true, locals: [] } } });
+		control({}, { content: { data: { op: 'debug', file: '/tmp/cell.py', line: 4, func: '<module>', in_cell: true, locals: [], prompt: '(Pdb) ' } } });
 		expect(running()).toBeNull();
+	});
+
+	it('drops the pdb state when Next runs a line that calls input(), so its prompt is not shown as pdb', async () => {
+		const code = 'breakpoint()  # PDB # THEN_ASK';
+		const runP = startRun(newCell(code), code);
+		await until(() => !!running()?.input, 'the pdb prompt');
+		h.targets.get('cellar.control')!({}, { content: { data: { op: 'debug', file: '/tmp/cell.py', line: 2, func: '<module>', in_cell: true, locals: [], prompt: '(Pdb) ' } } });
+		const pdbPrompt = running()!.input!.id;
+		// pdb sends nothing for a step: the only sign is the prompt of the request.
+		kernelmod.answerInput(abs(), pdbPrompt, 'n');
+		await until(() => !!running()?.input && running()!.input!.id !== pdbPrompt, 'the input() prompt');
+		expect(running()!.input!.prompt).toBe('Name? ');
+		expect(running()!.debug).toBeUndefined();
+		kernelmod.answerInput(abs(), running()!.input!.id, 'Ada');
+		const run = await runP;
+		expect(outputText(run.outputs)).toBe('(Pdb) n\ncontinued\nName? Ada\nhi 3\n');
 	});
 
 	it('clears the pdb state when pdb continues, so a later input() prompt has no debugger', async () => {
@@ -360,7 +377,7 @@ describe('a user run answers input from the UI', () => {
 		const runP = startRun(newCell(code), code);
 		await until(() => !!running()?.input, 'the pdb prompt');
 		const control = h.targets.get('cellar.control')!;
-		control({}, { content: { data: { op: 'debug', file: '/tmp/cell.py', line: 1, func: '<module>', in_cell: true, locals: [] } } });
+		control({}, { content: { data: { op: 'debug', file: '/tmp/cell.py', line: 1, func: '<module>', in_cell: true, locals: [], prompt: '(Pdb) ' } } });
 		expect(running()!.debug!.line).toBe(1);
 		const pdbPrompt = running()!.input!.id;
 		kernelmod.answerInput(abs(), pdbPrompt, 'c');
@@ -471,7 +488,7 @@ describe('runs nobody can answer never wait for input', () => {
 		const c = newCell('breakpoint()  # PDB');
 		const runP = startRun(c, 'breakpoint()  # PDB');
 		await until(() => !!running()?.input, 'the pdb prompt');
-		h.targets.get('cellar.control')!({}, { content: { data: { op: 'debug', file: '/tmp/c.py', line: 1, func: '<module>', in_cell: true, locals: [{ name: 'secret', type: 'str', value: "'s3'" }] } } });
+		h.targets.get('cellar.control')!({}, { content: { data: { op: 'debug', file: '/tmp/c.py', line: 1, func: '<module>', in_cell: true, locals: [{ name: 'secret', type: 'str', value: "'s3'" }], prompt: '(Pdb) ' } } });
 		await until(() => !!running()?.debug, 'the debug state');
 
 		const q = svc.getRunQueue();

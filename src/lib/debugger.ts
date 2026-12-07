@@ -46,6 +46,11 @@ export interface DebugStateView {
 	locals: DebugLocal[];
 	/** True when the frame had more locals than the hook reports. */
 	localsTruncated: boolean;
+	/**
+	 * pdb's prompt, for example `ipdb> `. A stdin request with another prompt is
+	 * not pdb's (an `input()` the debugged code called), so pdb is not paused.
+	 */
+	prompt: string;
 }
 
 /**
@@ -100,7 +105,8 @@ export function parseDebugState(data: unknown): DebugStateView | null {
 	const file = text(d.file, DEBUG_TEXT_MAX);
 	const func = text(d.func, DEBUG_TEXT_MAX);
 	const line = d.line;
-	if (file === null || func === null || typeof line !== 'number' || !Number.isInteger(line) || line < 1) return null;
+	const prompt = text(d.prompt, DEBUG_TEXT_MAX);
+	if (file === null || func === null || prompt === null || typeof line !== 'number' || !Number.isInteger(line) || line < 1) return null;
 	const locals: DebugLocal[] = [];
 	const raw = Array.isArray(d.locals) ? d.locals : [];
 	for (const item of raw) {
@@ -119,7 +125,8 @@ export function parseDebugState(data: unknown): DebugStateView | null {
 		func,
 		inCell: d.in_cell === true,
 		locals,
-		localsTruncated: d.truncated === true || raw.length > locals.length
+		localsTruncated: d.truncated === true || raw.length > locals.length,
+		prompt
 	};
 }
 

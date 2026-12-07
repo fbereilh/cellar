@@ -33,7 +33,7 @@ describe('stdin rules', () => {
 });
 
 describe('parseDebugState', () => {
-	const base = { op: 'debug', file: '/tmp/ipykernel_1/123.py', line: 3, func: '<module>', in_cell: true, locals: [] };
+	const base = { op: 'debug', file: '/tmp/ipykernel_1/123.py', line: 3, func: '<module>', in_cell: true, locals: [], prompt: 'ipdb> ' };
 
 	it('accepts a well-formed report', () => {
 		expect(parseDebugState({ ...base, locals: [{ name: 'x', type: 'int', value: '1' }] })).toEqual({
@@ -42,12 +42,13 @@ describe('parseDebugState', () => {
 			func: '<module>',
 			inCell: true,
 			locals: [{ name: 'x', type: 'int', value: '1' }],
-			localsTruncated: false
+			localsTruncated: false,
+			prompt: 'ipdb> '
 		});
 	});
 
 	it('rejects what is not a debug report', () => {
-		for (const bad of [null, 'debug', { op: 'restart' }, { ...base, line: 0 }, { ...base, line: 2.5 }, { ...base, line: '3' }, { ...base, file: 3 }, { ...base, func: null }]) {
+		for (const bad of [null, 'debug', { op: 'restart' }, { ...base, line: 0 }, { ...base, line: 2.5 }, { ...base, line: '3' }, { ...base, file: 3 }, { ...base, func: null }, { ...base, prompt: undefined }]) {
 			expect(parseDebugState(bad)).toBeNull();
 		}
 	});
@@ -70,7 +71,7 @@ describe('parseDebugState', () => {
 
 describe('debugLocation', () => {
 	const at = (over: Partial<Parameters<typeof debugLocation>[0]>) =>
-		debugLocation({ file: '/x/site-packages/lib/mod.py', line: 7, func: '<module>', inCell: true, locals: [], localsTruncated: false, ...over });
+		debugLocation({ file: '/x/site-packages/lib/mod.py', line: 7, func: '<module>', inCell: true, locals: [], localsTruncated: false, prompt: '(Pdb) ', ...over });
 	it('names a line of the cell, and the function when it is not the top level', () => {
 		expect(at({})).toBe('line 7');
 		expect(at({ func: 'area' })).toBe('area(), line 7');
@@ -123,16 +124,19 @@ except bdb.BdbQuit:
     print('QUIT')
 print('REPORTS', json.dumps([[r['func'], r['line'], r['in_cell'], [l['name'] for l in r['locals']]] for r in reports if r['op'] == 'debug']))
 print('OPS', json.dumps([r['op'] for r in reports]))
+print('PROMPTS', json.dumps(sorted(set(r['prompt'] for r in reports if r['op'] == 'debug'))))
 `;
 	const run = spawnSync('python3', ['-c', script], { encoding: 'utf8', timeout: 20_000 });
 	const out = run.stdout + run.stderr;
 	// The line can follow a `(Pdb) ` prompt that pdb printed without a newline.
 	const m = /REPORTS (.*)$/m.exec(out);
 	const ops = /OPS (.*)$/m.exec(out);
+	const prompts = /PROMPTS (.*)$/m.exec(out);
 	return {
 		out,
 		reports: m ? (JSON.parse(m[1]) as [string, number, boolean, string[]][]) : null,
-		ops: ops ? (JSON.parse(ops[1]) as string[]) : null
+		ops: ops ? (JSON.parse(ops[1]) as string[]) : null,
+		prompts: prompts ? (JSON.parse(prompts[1]) as string[]) : null
 	};
 }
 
@@ -169,6 +173,8 @@ describe('the debugger hook in real pdb', () => {
 		const lines = r.reports!.map(([, line]) => line);
 		expect(lines).toHaveLength(2);
 		expect(lines[1]).toBe(lines[0]);
+		// The stdin prompt pdb asks with, so a request with another prompt is not pdb's.
+		expect(r.prompts).toEqual(['(Pdb) ']);
 	});
 
 	it('reports the end of the debug session when pdb continues or quits, and a later stop again', () => {

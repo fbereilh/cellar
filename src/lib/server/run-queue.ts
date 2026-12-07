@@ -234,7 +234,9 @@ export function noteRunStarted(nb: string, cellId: string, at: number): void {
  * when it no longer waits. Carried in the snapshot rather than in an event of its
  * own, for the reason `startedAt` is: a tab that connects, or a notebook that
  * mounts, while a cell waits for input must still show the input box. A silent
- * no-op when that cell is not the one holding the kernel.
+ * no-op when that cell is not the one holding the kernel. A request whose prompt
+ * is not pdb's is code that pdb ran, so pdb is not at its prompt: the debug
+ * state goes, and pdb's next stop reports again.
  */
 export function noteRunInput(nb: string, cellId: string, input: InputRequestView | null): void {
 	const active = queues.get(nb)?.active;
@@ -242,6 +244,7 @@ export function noteRunInput(nb: string, cellId: string, input: InputRequestView
 	if ((active.input?.id ?? null) === (input?.id ?? null)) return;
 	if (input) active.input = input;
 	else delete active.input;
+	if (input && active.debug && active.debug.prompt !== input.prompt) delete active.debug;
 	broadcast();
 }
 

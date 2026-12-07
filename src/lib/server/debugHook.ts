@@ -9,7 +9,8 @@
  *    way out of the kernel at that moment is iopub. So `preloop` (once per stop,
  *    after pdb has set up the frame) and `postcmd` (after every command that keeps
  *    pdb at its prompt, such as `p x` or `up`) open a `cellar.control` comm carrying
- *    `{op:'debug', ...}`: the frame's file, line, function and local variables.
+ *    `{op:'debug', ...}`: the frame's file, line, function and local variables,
+ *    and pdb's prompt, so a stdin request with another prompt is known not to be pdb's.
  *    `kernel.ts` routes it to the running cell, after `parseDebugState` in
  *    `$lib/debugger` validates it. When pdb leaves its prompt for good
  *    (`set_continue` for `c`, `set_quit` for `q`), it sends `{op:'debug_end'}`, so
@@ -154,7 +155,8 @@ def _cellar_install_debug_hook():
             locs, more = _locals(dbg, frame)
             name = frame.f_code.co_filename
             _send({'op': 'debug', 'file': name, 'line': frame.f_lineno, 'func': frame.f_code.co_name,
-                   'in_cell': name == _cell_file(frame), 'locals': locs, 'truncated': more})
+                   'in_cell': name == _cell_file(frame), 'locals': locs, 'truncated': more,
+                   'prompt': str(getattr(dbg, 'prompt', ''))})
         except Exception:
             pass
     def _ended(dbg):
