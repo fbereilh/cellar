@@ -213,9 +213,10 @@ interface NotebookKernel {
 	pendingInput: PendingInput | null;
 	/**
 	 * Where the debugger hook's reports go: set by the running user run for its
-	 * lifetime, so a `{op:'debug'}` comm reaches that run and nothing else.
+	 * lifetime, so a `{op:'debug'}` comm reaches that run and nothing else. A
+	 * `{op:'debug_end'}` comm passes null: pdb left its prompt for good.
 	 */
-	debugListener: ((state: DebugStateView) => void) | null;
+	debugListener: ((state: DebugStateView | null) => void) | null;
 }
 
 /** A stdin request waiting for an answer (see `NotebookKernel.pendingInput`). */
@@ -1022,6 +1023,10 @@ function handleControlData(nbKernel: NotebookKernel, data: unknown): void {
 		// dropped.
 		const state = parseDebugState(data);
 		if (state) nbKernel.debugListener?.(state);
+		return;
+	}
+	if (op === 'debug_end') {
+		nbKernel.debugListener?.(null);
 		return;
 	}
 	if (op !== 'restart') return;
@@ -3920,9 +3925,9 @@ export async function execute(
 	// Where pdb stopped, from the debugger hook. Only a run that can answer stdin
 	// can be in the debugger, so only such a run listens.
 	let inDebugger = false;
-	const onDebug = (state: DebugStateView) => {
-		if (settled || aborted) return;
-		inDebugger = true;
+	const onDebug = (state: DebugStateView | null) => {
+		if (settled || aborted || (!state && !inDebugger)) return;
+		inDebugger = state !== null;
 		onEvent({ type: 'debug', state });
 	};
 	if (stdin) nbKernel.debugListener = onDebug;

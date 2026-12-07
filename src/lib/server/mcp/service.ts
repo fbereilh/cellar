@@ -2807,15 +2807,6 @@ export function setHideInput(id: string, hidden: boolean | null | undefined, nb?
 // --- execute ----------------------------------------------------------------
 
 /**
- * The run queue across every notebook, as a per-notebook map
- * `{ [relPath]: {running, queue} }`. Each notebook has its own kernel and its own
- * FIFO, so an agent's run only ever waits behind ITS OWN notebook's cells — this
- * map lets the agent see that (and see whether another notebook is busy) rather
- * than a single global queue. `working` names the caller's pinned notebook so the
- * agent can find its own slice; a notebook with no active/pending run is absent
- * (its queue is empty). Reads only; never boots a kernel.
- */
-/**
  * The running cell as an agent sees it. The stdin request and the pdb state stay
  * behind: the debugger's locals are the user's data (a hidden cell's included),
  * and an agent cannot answer the prompt anyway. It learns only THAT the cell waits
@@ -2826,6 +2817,15 @@ function agentRunningView(running: RunningView, h: (id: string) => string): Reco
 	return { ...rest, cellId: h(running.cellId), ...(input ? { waiting_for_input: true } : {}) };
 }
 
+/**
+ * The run queue across every notebook, as a per-notebook map
+ * `{ [relPath]: {running, queue} }`. Each notebook has its own kernel and its own
+ * FIFO, so an agent's run only ever waits behind ITS OWN notebook's cells — this
+ * map lets the agent see that (and see whether another notebook is busy) rather
+ * than a single global queue. `working` names the caller's pinned notebook so the
+ * agent can find its own slice; a notebook with no active/pending run is absent
+ * (its queue is empty). Reads only; never boots a kernel.
+ */
 export function getRunQueue(sessionId?: string) {
 	const workingAbs = targetFor(sessionId);
 	const byAbs = queuesByNotebook();

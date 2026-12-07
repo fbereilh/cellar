@@ -85,6 +85,7 @@ const h = vi.hoisted(() => {
 		}
 		const pdb = /# (PDB|STUBBORN)/.test(code);
 		const prompt = pdb ? '(Pdb) ' : code.includes('# SECRET') ? 'Password: ' : 'Name? ';
+		let inPdb = pdb;
 		f.sendInputReply.mockImplementation((content: { value: string }) => {
 			const v = content.value;
 			if (v === '\x04') {
@@ -95,20 +96,29 @@ const h = vi.hoisted(() => {
 					return;
 				}
 				queueMicrotask(() => {
-					f.error(pdb ? 'BdbQuit' : 'EOFError');
+					f.error(inPdb ? 'BdbQuit' : 'EOFError');
 					f.resolve('error');
 				});
 				return;
 			}
-			if (pdb && v !== 'c') {
+			if (inPdb && v !== 'c') {
 				queueMicrotask(() => {
 					f.out(`ran ${v}\n`);
 					f.ask(prompt);
 				});
 				return;
 			}
+			// pdb continues, and the rest of the cell calls input().
+			if (inPdb && code.includes('# THEN_ASK')) {
+				inPdb = false;
+				queueMicrotask(() => {
+					f.out('continued\n');
+					f.ask('Name? ');
+				});
+				return;
+			}
 			queueMicrotask(() => {
-				f.out(pdb ? 'continued\n' : `hi ${v.length}\n`);
+				f.out(inPdb ? 'continued\n' : `hi ${v.length}\n`);
 				f.resolve('ok');
 			});
 		});
@@ -343,6 +353,25 @@ describe('a user run answers input from the UI', () => {
 		// A late report with no run to own it reaches nobody.
 		control({}, { content: { data: { op: 'debug', file: '/tmp/cell.py', line: 4, func: '<module>', in_cell: true, locals: [] } } });
 		expect(running()).toBeNull();
+	});
+
+	it('clears the pdb state when pdb continues, so a later input() prompt has no debugger', async () => {
+		const code = 'breakpoint()  # PDB # THEN_ASK';
+		const runP = startRun(newCell(code), code);
+		await until(() => !!running()?.input, 'the pdb prompt');
+		const control = h.targets.get('cellar.control')!;
+		control({}, { content: { data: { op: 'debug', file: '/tmp/cell.py', line: 1, func: '<module>', in_cell: true, locals: [] } } });
+		expect(running()!.debug!.line).toBe(1);
+		const pdbPrompt = running()!.input!.id;
+		kernelmod.answerInput(abs(), pdbPrompt, 'c');
+		// The hook reports that pdb left its prompt for good, before the cell runs on.
+		control({}, { content: { data: { op: 'debug_end' } } });
+		await until(() => !!running()?.input && running()!.input!.id !== pdbPrompt, 'the input() prompt');
+		expect(running()!.input!.prompt).toBe('Name? ');
+		expect(running()!.debug).toBeUndefined();
+		kernelmod.answerInput(abs(), running()!.input!.id, 'Ada');
+		const run = await runP;
+		expect(outputText(run.outputs)).toBe('(Pdb) c\ncontinued\nName? Ada\nhi 3\n');
 	});
 });
 

@@ -11,7 +11,9 @@
  *    pdb at its prompt, such as `p x` or `up`) open a `cellar.control` comm carrying
  *    `{op:'debug', ...}`: the frame's file, line, function and local variables.
  *    `kernel.ts` routes it to the running cell, after `parseDebugState` in
- *    `$lib/debugger` validates it.
+ *    `$lib/debugger` validates it. When pdb leaves its prompt for good
+ *    (`set_continue` for `c`, `set_quit` for `q`), it sends `{op:'debug_end'}`, so
+ *    the cell stops showing a stop that is over. The next stop reports again.
  *
  * 2. STEP THROUGH THE USER'S CODE ONLY. IPython runs each top-level statement of a
  *    cell as its own code object. Plain pdb therefore stops at a `--Return--` and a
@@ -155,12 +157,21 @@ def _cellar_install_debug_hook():
                    'in_cell': name == _cell_file(frame), 'locals': locs, 'truncated': more})
         except Exception:
             pass
+    def _ended(dbg):
+        try:
+            if _active and _active[0] is dbg:
+                _active[:] = []
+                _send({'op': 'debug_end'})
+        except Exception:
+            pass
     _pre = _base.preloop
     _post = _base.postcmd
     _stop_here = _base.stop_here
     _user_call = _base.user_call
     _user_return = _base.user_return
     _set_trace = _base.set_trace
+    _set_continue = _base.set_continue
+    _set_quit = _base.set_quit
     def preloop(self):
         _report(self)
         return _pre(self)
@@ -196,6 +207,12 @@ def _cellar_install_debug_hook():
         if hasattr(self, 'report_skipped'):
             self.report_skipped = False
         return _set_trace(self, frame, *args, **kwargs)
+    def set_continue(self):
+        _ended(self)
+        return _set_continue(self)
+    def set_quit(self):
+        _ended(self)
+        return _set_quit(self)
     def _end_of_cell(*_args):
         dbg = _active[0] if _active else None
         _active[:] = []
@@ -212,6 +229,8 @@ def _cellar_install_debug_hook():
     _base.user_call = user_call
     _base.user_return = user_return
     _base.set_trace = set_trace
+    _base.set_continue = set_continue
+    _base.set_quit = set_quit
     _base._cellar_debug_hook = True
     # ipykernel points breakpoint() at debugpy, which stops only when a visual
     # debugger client is attached. Cellar has none, so breakpoint() did nothing.

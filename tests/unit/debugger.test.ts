@@ -115,15 +115,25 @@ src = open(fname).read()
 ns = {'__name__': '__main__', '_hidden': 1}
 def run_code(code_obj):
     exec(code_obj, ns)
-for node in ast.parse(src).body:
-    run_code(compile(ast.Module([node], []), fname, 'exec'))
-print('REPORTS', json.dumps([[r['func'], r['line'], r['in_cell'], [l['name'] for l in r['locals']]] for r in reports]))
+import bdb
+try:
+    for node in ast.parse(src).body:
+        run_code(compile(ast.Module([node], []), fname, 'exec'))
+except bdb.BdbQuit:
+    print('QUIT')
+print('REPORTS', json.dumps([[r['func'], r['line'], r['in_cell'], [l['name'] for l in r['locals']]] for r in reports if r['op'] == 'debug']))
+print('OPS', json.dumps([r['op'] for r in reports]))
 `;
 	const run = spawnSync('python3', ['-c', script], { encoding: 'utf8', timeout: 20_000 });
 	const out = run.stdout + run.stderr;
 	// The line can follow a `(Pdb) ` prompt that pdb printed without a newline.
 	const m = /REPORTS (.*)$/m.exec(out);
-	return { out, reports: m ? (JSON.parse(m[1]) as [string, number, boolean, string[]][]) : null };
+	const ops = /OPS (.*)$/m.exec(out);
+	return {
+		out,
+		reports: m ? (JSON.parse(m[1]) as [string, number, boolean, string[]][]) : null,
+		ops: ops ? (JSON.parse(ops[1]) as string[]) : null
+	};
 }
 
 describe('the debugger hook in real pdb', () => {
@@ -159,6 +169,16 @@ describe('the debugger hook in real pdb', () => {
 		const lines = r.reports!.map(([, line]) => line);
 		expect(lines).toHaveLength(2);
 		expect(lines[1]).toBe(lines[0]);
+	});
+
+	it('reports the end of the debug session when pdb continues or quits, and a later stop again', () => {
+		const cell = ['x = 1', 'import pdb; pdb.set_trace()', 'y = 2', 'import pdb; pdb.set_trace()', 'z = 3', ''].join('\n');
+		const r = runHook(cell, ['c', 'p x', 'c']);
+		if (!r) return;
+		// The second stop reports again, after the first one ended.
+		expect(r.ops, r.out).toEqual(['debug', 'debug_end', 'debug', 'debug', 'debug_end']);
+		const q = runHook(['x = 1', 'import pdb; pdb.set_trace()', 'y = 2', ''].join('\n'), ['q']);
+		expect(q!.ops, q!.out).toEqual(['debug', 'debug_end']);
 	});
 
 	it("gives breakpoint() back to pdb when ipykernel pointed it at debugpy", () => {
