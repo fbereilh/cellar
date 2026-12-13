@@ -60,16 +60,51 @@ The agent can read the notebook and the live kernel state, add, edit and run cel
 
 ## Features
 
-- **Cell types:** code, Markdown, SQL, raw, and chat cells that ask Claude about the notebook. Chat cells need the [`claude`](https://claude.com/claude-code) CLI.
-- **Languages:** a notebook is Python, Mojo or Rust, chosen from the notebook toolbar. Mojo needs `uv pip install max` in the project venv. Rust runs on the [Evcxr](https://github.com/evcxr/evcxr) kernel, installed with `cargo install --locked evcxr_jupyter`.
-- **Rich outputs:** matplotlib, Plotly, HTML, images and widgets render inline. pandas and polars DataFrames become a sortable, filterable grid.
-- **Staleness tracking:** Cellar marks the cells whose inputs changed since they last ran.
-- **Kernel help:** `Tab` completion and `Shift-Tab` docs come from the live kernel. `name?` works as in IPython. `input()` and a pdb debugger panel work in a cell.
-- **Formatting:** black or ruff formats a Python cell, on demand or on every run.
-- **Export to a module:** mark cells to write a `.py`, `.mojo` or `.rs` file, nbdev-style. Cellar reads nbdev's `#| export` directives too.
-- **One kernel per notebook:** notebooks run in parallel, and a notebook can run against another git worktree as its code root.
-- **Workspace tools:** file tabs that follow changes on disk, git blame and diff gutters, find in notebook, a command palette, and Jupyter-style keyboard shortcuts.
-- **Checkpoints:** snapshot before a risky agent change and roll back.
+### Cells and languages
+
+- **Cell types.** Code, Markdown, SQL, raw and chat. A raw cell holds verbatim text for another tool, such as Quarto frontmatter, and never runs. A new code cell takes the kind of the code cell above it, so a run of SQL cells stays SQL.
+- **Chat cells.** Ask Claude about the notebook from inside it. Cellar sends the cells above, minus any you hid from AI, and saves the reply as markdown. A chat cell never touches the kernel. It uses your `claude` CLI login, or a separate account you sign into from the sidebar. Web search and workspace file reads are off until you turn them on in **Settings → Chat cells**, and each tool call shows as one line in the reply. **Run all** skips chat cells, because each run costs a request and replaces the answer.
+- **Python, Mojo or Rust.** Pick the notebook's language from the menu at the right end of the notebook toolbar. Mojo cells run through Modular's `%%mojo` magic on the Python kernel. Each Mojo cell is its own program, but functions, structs and imports carry to later cells. Rust cells run on the [Evcxr](https://github.com/evcxr/evcxr) kernel, where variables carry from cell to cell and `:dep name = "version"` adds a crate. If a toolchain is missing, the cell shows the install command: `uv pip install max` for Mojo, `cargo install --locked evcxr_jupyter` for Rust.
+- **Staleness tracking.** When you edit a Python cell, the cells that use its results are marked stale, so you know what to re-run.
+- **SQL cells.** A SQL cell runs on the Databricks `spark` session and shows its result as a grid. The result is bound to `_sql_df`. Start the cell with `-- >> sales_df` to bind it to a name of your own.
+
+### Outputs
+
+- **Rich outputs.** matplotlib, Plotly, HTML, images and ipywidgets render inline. Double-click an image to see it at full size. Rich HTML renders in a sandboxed frame that cannot reach the app.
+- **DataFrame grid.** pandas and polars frames, and pandas `Styler` output, become a sortable, filterable, paginated table. The grid comes back when you reopen the notebook. If Cellar cannot read a table with confidence, it keeps the static HTML instead.
+- **Markdown with math.** `$...$` and `$$...$$` typeset with KaTeX and work offline. Links in rendered content open in a new tab, so your notebook stays put.
+- **Code blocks to cells.** Every code block in a chat reply or a markdown output has a button that copies it into a new cell below. The fence language picks the cell type.
+- **Run details.** Each cell shows a live clock while it runs, then when it last ran, how long it took, and whether you or an agent ran it.
+
+### Editing and the kernel
+
+- **One kernel per notebook.** Notebooks have separate namespaces and run in parallel. The sidebar shows each kernel's memory and opens its notebook.
+- **Completion and docs.** `Tab` completes from what is live in the kernel, and `Shift-Tab` shows a function's signature and docstring. `name?` and `name??` print documentation and source, as in IPython.
+- **Debugger and input.** `input()`, `getpass()`, `pdb.set_trace()` and `breakpoint()` open an input box under the cell. While pdb is paused, a panel shows Next, Step, Continue and Quit buttons, the current line and the local variables.
+- **Formatting.** Format a Python cell with black, or ruff if you prefer, from its toolbar, with `f`, or for all cells at once. Turn on **Format on run** to format each cell before it runs.
+- **Keyboard and selection.** Jupyter-style command and edit modes, a command palette, and multi-cell selection for moving, copying or deleting many cells at once. Every shortcut can be changed in **Settings → Keyboard shortcuts**.
+- **Find.** `Ctrl-F` or `Cmd-F` searches cell source, rendered markdown and outputs, with regex. Paste a cell id to jump to that cell.
+- **Long notebooks.** Cellar keeps only the cells near your view in the page, so a notebook with hundreds of cells still scrolls smoothly.
+
+### Export
+
+- **Export cells to a module.** Mark cells with the export toggle and name a target file. Cellar writes those cells to a `.py`, `.mojo` or `.rs` module, nbdev-style. It writes only when you ask, never on save, and never overwrites a file it did not generate.
+- **nbdev projects.** Cellar reads nbdev's `#| export` and `#|default_exp` directives, so an nbdev notebook needs no re-marking. If nbdev's cleanup would erase Cellar's settings, the sidebar offers the `pyproject.toml` fix.
+- **HTML export.** **Export to HTML** saves the notebook, with its rendered markdown, code and saved outputs, as one file you can share.
+
+### Workspace and git
+
+- **File tabs.** Open any workspace file to read or edit it. Markdown and HTML have a rendered preview. A tab updates when an agent or another editor changes the file, and your unsaved edits are never overwritten.
+- **File tree.** Drag files to move them, and use cut, copy, paste and duplicate from the right-click menu.
+- **Git.** Blame and diff gutters in the editor, change bars on notebook cells, and a sidebar section that shows the branch and commit each notebook's kernel runs against.
+- **Code roots.** Point a notebook's kernel at another git worktree of the same repo, for example to re-run a review notebook against a pull request branch. Two notebooks can run on two checkouts at once.
+- **Settings as JSON.** Edit user or project settings as JSON, like VS Code. A save with a mistake is refused with the line and reason.
+
+### Working safely
+
+- **Checkpoints.** Snapshot the notebook before a risky agent change and roll back.
+- **Hide a cell from your agent.** The cell keeps running and stays on screen, but agents and chat cells never see it.
+- **Copy input or output.** Each cell has buttons to copy its source, or its output as text. A DataFrame copies as a table you can paste into a spreadsheet.
 
 <p align="center">
   <img src="docs/images/dataframe-grid.png" width="49%" alt="A pandas DataFrame rendered as Cellar's interactive grid, sorted by a column, with dtype headers, a filter box, and pagination">
