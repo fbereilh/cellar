@@ -50,6 +50,15 @@
  * diff. The in-memory `cache` is the source of truth once loaded; disk writes are
  * debounced and flushed synchronously on process exit.
  *
+ * THE INDEX IS WRITTEN ATOMICALLY AND AN UNREADABLE ONE IS NEVER TREATED AS EMPTY.
+ * Every write goes to a temp file that is renamed over the index, so a kill in the
+ * middle of a multi-second write leaves the old index whole. A missing index is an
+ * empty history. An index that exists but cannot be read - a truncated file, bad
+ * JSON, the wrong shape, or a file past the JavaScript string limit - makes every
+ * checkpoint call throw `CheckpointIndexUnreadableError`. Nothing is written over
+ * it and no sidecar is swept, because an empty cache plus the orphan sweep is
+ * exactly how a single bad read used to delete the whole history. See `ensureLoaded`.
+ *
  * OUTPUTS ARE STORED OUT-OF-BAND, one file per checkpoint at
  * `.cellar/checkpoints/<id>.json`, and the index above holds only sources +
  * metadata. That split is what makes undo after a clear actually work. Inline,
@@ -114,12 +123,13 @@
  * unambiguously knows an *agent* is about to act.
  */
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join, dirname, relative, isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { workspaceRoot } from '$lib/server/fstree';
 import { listCells, replaceCells, resolveNotebookPath } from '$lib/server/notebook';
 import { publishGlobal } from '$lib/server/events';
+import { atomicWriteFileSync } from '$lib/server/atomic-write';
 import type { CellView } from './types';
 
 /** Why a checkpoint was taken. */
@@ -245,6 +255,19 @@ const CHECKPOINT_EVERY_N_ACTIONS = 5;
 const CHECKPOINT_MAX_GAP_MS = 3 * 60 * 1000;
 
 let cache: Record<string, Checkpoint[]> | null = null;
+/**
+ * Set while the index on disk exists but cannot be read. `sig` is the file's
+ * identity at that read, so a later call retries only once the file has changed
+ * (repaired, replaced or moved aside) instead of re-reading a huge broken file on
+ * every call.
+ */
+let unreadable: { sig: string; message: string } | null = null;
+/**
+ * Whether this process has ever met an unreadable index. Once it has, the orphan
+ * sweep never runs in this process: a user who moved the broken index aside may
+ * still want the sidecars it references.
+ */
+let sawUnreadable = false;
 let writeTimer: ReturnType<typeof setTimeout> | null = null;
 let dirty = false;
 let exitHookInstalled = false;
@@ -325,6 +348,10 @@ function enforceOutputBudget(store: Record<string, Checkpoint[]>, keepId: string
  * could not clean up, a crash mid-write, or a hand-deleted `checkpoints.json`. Runs
  * once, from the single `ensureLoaded` miss, so it costs one readdir per process.
  *
+ * It runs ONLY over an index that was really read, or one that is really absent.
+ * An index that exists but could not be read is never swept against: every sidecar
+ * would look like an orphan and the whole history would go with one bad read.
+ *
  * It deliberately does NOT need to cover "the sidecar landed but the index write was
  * still debounced" ON THE DESTRUCTIVE TIER: `createCheckpoint` flushes the index
  * synchronously there, precisely so this sweep can never erase the undo record for a
@@ -360,22 +387,78 @@ function keyFor(nb?: string | null): string {
 	return rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel : abs;
 }
 
-/** Load the store once; a missing / unparseable file is an empty store. */
+/**
+ * Thrown by every checkpoint call while `.cellar/checkpoints.json` exists but cannot
+ * be read. The file and every sidecar are left as they are; see the header.
+ */
+export class CheckpointIndexUnreadableError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'CheckpointIndexUnreadableError';
+	}
+}
+
+/** Whether the index on disk is known to be unreadable right now. */
+export function checkpointIndexUnreadable(): boolean {
+	return unreadable !== null;
+}
+
+/** The index file's identity, so a changed file is read again. */
+function fileSignature(p: string): string {
+	try {
+		const st = statSync(p);
+		return `${st.ino}:${st.size}:${st.mtimeMs}`;
+	} catch {
+		return 'missing';
+	}
+}
+
+/** Record that the index cannot be read, and throw the error every caller sees. */
+function refuseUnreadable(p: string, why: string): never {
+	const message =
+		`The checkpoint history in .cellar/checkpoints.json could not be read (${why}). ` +
+		'Cellar has not changed that file or any stored outputs, and checkpoints are off for this workspace until it can be read. ' +
+		'Repair the file, or move it aside to start a new history.';
+	unreadable = { sig: fileSignature(p), message };
+	sawUnreadable = true;
+	throw new CheckpointIndexUnreadableError(message);
+}
+
+/**
+ * Load the store once. A MISSING file is an empty store. A file that exists but
+ * cannot be read or parsed, or is not the store's shape, throws
+ * `CheckpointIndexUnreadableError`: the cache stays unloaded, so nothing can be
+ * written over the file, and the orphan sweep does not run.
+ */
 function ensureLoaded(): Record<string, Checkpoint[]> {
 	if (cache !== null) return cache;
+	const p = storePath();
+	if (unreadable && fileSignature(p) === unreadable.sig) throw new CheckpointIndexUnreadableError(unreadable.message);
+	let text: string | null;
 	try {
-		const p = storePath();
-		// Dynamic disk boundary: JSON.parse is `any`. Shape-guard to a plain object,
-		// then cast to the store type (individual entries are trusted as written).
-		const parsed: unknown = existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : {};
-		cache =
-			parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-				? (parsed as Record<string, Checkpoint[]>)
-				: {};
-	} catch {
-		cache = {};
+		text = readFileSync(p, 'utf8');
+	} catch (e) {
+		if ((e as { code?: string } | null)?.code !== 'ENOENT') refuseUnreadable(p, outputsErrorText(e));
+		text = null;
 	}
-	sweepOrphanOutputs(cache);
+	let store: Record<string, Checkpoint[]> = {};
+	if (text !== null) {
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(text);
+		} catch (e) {
+			refuseUnreadable(p, outputsErrorText(e));
+		}
+		// Dynamic disk boundary: shape-guard to a plain object of arrays, then cast
+		// (individual entries are trusted as written).
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Object.values(parsed).every(Array.isArray)) {
+			refuseUnreadable(p, 'unexpected shape');
+		}
+		store = parsed as Record<string, Checkpoint[]>;
+	}
+	cache = store;
+	unreadable = null;
+	if (!sawUnreadable) sweepOrphanOutputs(cache);
 	return cache;
 }
 
@@ -638,7 +721,14 @@ export function autoCheckpointBeforeAgentAction(nb?: string | null): CheckpointM
 	if (dueByCount || dueByTime) {
 		actionsSinceCheckpoint.set(key, 0); // reset → exactly one checkpoint per N actions
 		lastAutoCheckpointAt.set(key, now);
-		return createCheckpoint(nb, { trigger: 'agent', retention: 'capped' });
+		try {
+			return createCheckpoint(nb, { trigger: 'agent', retention: 'capped' });
+		} catch (e) {
+			// An unreadable index takes no snapshot, like any action the throttle skips;
+			// the History panel shows why. The recoverable tier may go on without one.
+			if (e instanceof CheckpointIndexUnreadableError) return null;
+			throw e;
+		}
 	}
 	actionsSinceCheckpoint.set(key, count);
 	return null;
@@ -675,7 +765,23 @@ export function checkpointBeforeDestructiveAgentAction(
 	nb: string | null | undefined,
 	{ retention, abandonIfOutputsLost = false }: { retention: OutputRetention; abandonIfOutputsLost?: boolean }
 ): CheckpointMeta {
-	return createCheckpoint(nb, { trigger: 'agent', abandonIfOutputsLost, retention });
+	try {
+		return createCheckpoint(nb, { trigger: 'agent', abandonIfOutputsLost, retention });
+	} catch (e) {
+		if (!(e instanceof CheckpointIndexUnreadableError)) throw e;
+		// No snapshot could be entered, so report it the way a snapshot that could not
+		// store its outputs is reported: never committed, flagged, with the cause. The
+		// destructive tools then refuse before destroying anything.
+		return {
+			id: randomUUID(),
+			at: Date.now(),
+			trigger: 'agent',
+			label: defaultLabel('agent'),
+			cellCount: listCells(nb).length,
+			outputsTruncated: true,
+			outputsError: 'the checkpoint index .cellar/checkpoints.json could not be read'
+		};
+	}
 }
 
 /** Find a stored checkpoint (with its cells) by id, or null. */
@@ -754,7 +860,9 @@ function flush(): boolean {
 	try {
 		const p = storePath();
 		mkdirSync(dirname(p), { recursive: true });
-		writeFileSync(p, JSON.stringify(cache, null, 2) + '\n');
+		// Atomic: a kill mid-write leaves the previous index whole, never a truncated
+		// file the next start cannot read.
+		atomicWriteFileSync(p, JSON.stringify(cache, null, 2) + '\n');
 	} catch {
 		return false;
 	}
