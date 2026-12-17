@@ -153,7 +153,7 @@
  */
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { readRuntime, isInstanceAlive } from './runtime.js';
+import { readRuntime, isInstanceAlive, awaitInstanceAnswer } from './runtime.js';
 
 /** @typedef {import('@modelcontextprotocol/sdk/shared/transport.js').Transport} Transport */
 
@@ -387,11 +387,55 @@ export const LOST_RESULT_MESSAGE =
 	'never be delivered; the call may or may not have been applied. Check the notebook state before ' +
 	'retrying it.';
 
+/** Milliseconds as whole seconds, at least 1, for a human-facing message. */
+const seconds = (ms) => Math.max(1, Math.round(ms / 1000));
+
+/**
+ * Tell the human why the bridge is exiting at startup, saying only what the
+ * probe observed.
+ *
+ * "Not running" is said only when it was observed: no record, a dead process,
+ * or a port that refused the connection. A live process whose port stayed
+ * silent is a different fact. Cellar's app can block its own event loop for
+ * seconds, and calling that "not running" made agents report crashes that
+ * never happened.
+ *
+ * @param {string} workspace
+ * @param {{ verdict: string, rt: any, waitedMs: number }} found
+ * @param {(msg: string) => any} log
+ */
+function reportNoAnswer(workspace, { verdict, rt, waitedMs }, log) {
+	if (verdict === 'silent') {
+		log(`Cellar is running in ${workspace} (pid ${rt.pid}) but did not answer within ${seconds(waitedMs)} s.`);
+		log(`its process is alive, but its MCP port ${rt.mcpPort} neither answered nor refused the connection.`);
+		log('your MCP config and this folder are fine. Try again in a moment. If this keeps happening, look at');
+		log('the terminal where Cellar runs.');
+		return;
+	}
+	// This is the message a user meets when their agent config is CORRECT but
+	// nothing is serving it, so it must not read like a misconfiguration: say
+	// what is missing (a running instance), that the wiring itself is fine, and
+	// the exact command that fixes it. `cellar mcp` deliberately does not start
+	// an instance - it bridges to the one the human is working in, and silently
+	// booting a headless second Cellar behind their back is a different feature.
+	if (verdict === 'refused') {
+		log(`no Cellar instance is running in ${workspace}: nothing is listening on its MCP port ${rt.mcpPort}.`);
+	} else {
+		log(`no Cellar instance is running in ${workspace}.`);
+	}
+	log('this bridge attaches to a running Cellar - it never starts one - so there is nothing to connect to yet.');
+	log('that usually means Cellar simply is not running, NOT that your MCP config is wrong. Start it there:');
+	log(`    cd ${workspace} && cellar`);
+	log('then leave it running; the agent connects on its next tool call. If that path looks wrong, the agent');
+	log('launched this bridge from the wrong directory - `cellar harness list` shows the config it is reading.');
+}
+
 /**
  * Run the bridge for `workspace`. The returned promise stays pending for the
  * life of the bridge and resolves only on clean shutdown (stdin close / signal),
- * so the caller must `await` it and not exit early. On a missing or dead
- * instance at startup it prints the error below and exits non-zero.
+ * so the caller must `await` it and not exit early. At startup it waits, within
+ * a bound, for the instance to answer (`awaitInstanceAnswer`). If none answers,
+ * it prints what it observed and exits non-zero.
  *
  * Everything past `workspace` is an injection seam used only by tests (a fake
  * stdio side, a scripted discovery, a non-exiting `onFatal`, a silent `log`);
@@ -401,6 +445,8 @@ export const LOST_RESULT_MESSAGE =
  *   workspace: string,
  *   readRuntimeFn?: (workspace: string) => any,
  *   isAliveFn?: (rt: any) => Promise<boolean> | boolean,
+ *   awaitAnswerFn?: typeof awaitInstanceAnswer,
+ *   startupWait?: Parameters<typeof awaitInstanceAnswer>[1],
  *   makeUpstream?: (url: URL) => Transport,
  *   makeStdio?: () => Transport,
  *   onFatal?: (code: number) => any,
@@ -413,6 +459,8 @@ export async function runMcpBridge({
 	workspace,
 	readRuntimeFn = readRuntime,
 	isAliveFn = isInstanceAlive,
+	awaitAnswerFn = awaitInstanceAnswer,
+	startupWait = {},
 	makeUpstream = (url) => new StreamableHTTPClientTransport(url),
 	makeStdio = () => new StdioServerTransport(),
 	onFatal = (code) => process.exit(code),
@@ -420,22 +468,16 @@ export async function runMcpBridge({
 	handshakeTimeoutMs = HANDSHAKE_SEND_TIMEOUT_MS,
 	healConfirmDelayMs = HEAL_CONFIRM_DELAY_MS
 } = {}) {
-	const rt = readRuntimeFn(workspace);
-	if (!(await isAliveFn(rt))) {
-		// This is the message a user meets when their agent config is CORRECT but
-		// nothing is serving it, so it must not read like a misconfiguration: say
-		// what is missing (a running instance), that the wiring itself is fine, and
-		// the exact command that fixes it. `cellar mcp` deliberately does not start
-		// an instance - it bridges to the one the human is working in, and silently
-		// booting a headless second Cellar behind their back is a different feature.
-		log(`no Cellar instance is running in ${workspace}.`);
-		log('this bridge attaches to a running Cellar - it never starts one - so there is nothing to connect to yet.');
-		log('that usually means Cellar simply is not running, NOT that your MCP config is wrong. Start it there:');
-		log(`    cd ${workspace} && cellar`);
-		log('then leave it running; the agent connects on its next tool call. If that path looks wrong, the agent');
-		log('launched this bridge from the wrong directory - `cellar harness list` shows the config it is reading.');
+	const found = await awaitAnswerFn(() => readRuntimeFn(workspace), {
+		...startupWait,
+		onSilence: (cur, waitMs) =>
+			log(`Cellar (pid ${cur.pid}) did not answer on MCP port ${cur.mcpPort}; waiting up to ${seconds(waitMs)} s.`)
+	});
+	if (found.verdict !== 'answered') {
+		reportNoAnswer(workspace, found, log);
 		return onFatal(1);
 	}
+	const rt = found.rt;
 
 	const stdio = makeStdio();
 
@@ -640,7 +682,7 @@ export async function runMcpBridge({
 	 * MCP session. Re-reads runtime.json every time, so it follows the instance
 	 * across a restart whatever port it came up on.
 	 */
-	const attach = async () => {
+	const attach = async (confirmed = null) => {
 		// EVERY hand-off dies here, before anything else. `handedOff` claims a replay
 		// is on the wire on the CURRENT upstream, and we only ever get here on
 		// evidence that upstream's session is gone - so the claim is already false,
@@ -650,8 +692,8 @@ export async function runMcpBridge({
 		// the case where the id most needs answering - is covered too. A successful
 		// attach re-registers it the moment its own replay is really on the wire.
 		handedOff.clear();
-		const cur = readRuntimeFn(workspace);
-		if (!(await isAliveFn(cur))) return false;
+		const cur = confirmed ?? readRuntimeFn(workspace);
+		if (!confirmed && !(await isAliveFn(cur))) return false;
 		await detach();
 		const t = makeUpstream(new URL(`http://127.0.0.1:${cur.mcpPort}/mcp`));
 		wire(t);
@@ -1113,7 +1155,9 @@ export async function runMcpBridge({
 	// Any failure here is fatal and must fail fast (non-zero exit + stderr),
 	// never leave `cellar mcp` hanging with a swallowed rejection.
 	try {
-		if (!(await attach())) throw new Error('instance vanished during startup');
+		// The instance answered moments ago, so attach to that record without a
+		// second one-shot probe: one more busy moment must not undo the verdict.
+		if (!(await attach(rt))) throw new Error('instance vanished during startup');
 	} catch (err) {
 		log(`failed to connect to running cellar (mcp port ${rt.mcpPort}): ${err?.message ?? err}`);
 		return onFatal(1);
