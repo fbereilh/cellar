@@ -39,6 +39,7 @@ import { notebookRoot } from './notebookRoot';
 import { databricksRuntimeEnvCode } from './databricksRuntime';
 import { MOJO_SETUP_CODE, parseMojoSetup, type MojoSetup } from './mojo';
 import { RUST_KERNEL_NAME, ensureRustKernelspec } from './rust';
+import { ensurePythonKernelspec } from './venv-bind';
 import { notebookKernelLanguage, type KernelLanguage } from '$lib/cellLanguage';
 import { CONTROL_COMM_TARGET, RESTART_MAGIC_CODE, controlOp } from './controlMagic';
 import { WIDGETS_SHIM_CODE } from './widgetsShim';
@@ -2069,7 +2070,10 @@ function getKernel(nbPath: string): Promise<KernelConnection> {
 		// A Rust kernel's spec is written (or refused) right here, before the start
 		// that reads it: a missing Evcxr throws `RustKernelMissing`, which the run
 		// renders as an install instruction, and installing it later needs no restart.
+		// A Python kernel's spec is rewritten here when its kernel.json has gone, so
+		// a deleted spec costs nothing instead of failing every start until restart.
 		if (kernelLanguage === 'rust') ensureRustKernelspec();
+		else ensurePythonKernelspec();
 		const name = KERNELSPEC_NAME[kernelLanguage];
 		const startOptions = (root ? { name, path: root.apiPath } : { name }) as KernelAPI.IKernelOptions;
 		// Nothing may be sent until the shell has answered - see `awaitShellHandshake`.
