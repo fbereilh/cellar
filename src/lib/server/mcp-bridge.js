@@ -445,7 +445,6 @@ function reportNoAnswer(workspace, { verdict, rt, waitedMs }, log) {
  *   workspace: string,
  *   readRuntimeFn?: (workspace: string) => any,
  *   isAliveFn?: (rt: any) => Promise<boolean> | boolean,
- *   awaitAnswerFn?: typeof awaitInstanceAnswer,
  *   startupWait?: Parameters<typeof awaitInstanceAnswer>[1],
  *   makeUpstream?: (url: URL) => Transport,
  *   makeStdio?: () => Transport,
@@ -459,7 +458,6 @@ export async function runMcpBridge({
 	workspace,
 	readRuntimeFn = readRuntime,
 	isAliveFn = isInstanceAlive,
-	awaitAnswerFn = awaitInstanceAnswer,
 	startupWait = {},
 	makeUpstream = (url) => new StreamableHTTPClientTransport(url),
 	makeStdio = () => new StdioServerTransport(),
@@ -468,7 +466,7 @@ export async function runMcpBridge({
 	handshakeTimeoutMs = HANDSHAKE_SEND_TIMEOUT_MS,
 	healConfirmDelayMs = HEAL_CONFIRM_DELAY_MS
 } = {}) {
-	const found = await awaitAnswerFn(() => readRuntimeFn(workspace), {
+	const found = await awaitInstanceAnswer(() => readRuntimeFn(workspace), {
 		...startupWait,
 		onSilence: (cur, waitMs) =>
 			log(`Cellar (pid ${cur.pid}) did not answer on MCP port ${cur.mcpPort}; waiting up to ${seconds(waitMs)} s.`)
