@@ -216,20 +216,123 @@ export function pidAlive(pid) {
 	}
 }
 
-/** Quick liveness probe of the MCP HTTP endpoint (any response = up). */
-async function mcpPortResponds(mcpPort, timeoutMs = 1500) {
-	if (!mcpPort) return false;
+/** True if `err` or any error in its `cause` chain is a refused TCP connect. */
+function isConnectionRefused(err) {
+	for (let cur = err, i = 0; cur && i < 5; cur = cur.cause, i++) {
+		if (cur.code === 'ECONNREFUSED') return true;
+		// A dual-stack connect attempt reports each address it tried.
+		if (Array.isArray(cur.errors) && cur.errors.some((e) => e?.code === 'ECONNREFUSED')) return true;
+	}
+	return false;
+}
+
+/**
+ * One probe of the MCP HTTP endpoint, and HOW it went:
+ *
+ *   - `answered` - any HTTP response. A bare GET without a session returns 400,
+ *                  which is still proof the in-process MCP server is listening.
+ *   - `refused`  - the TCP connect was refused: nothing listens on the port.
+ *   - `timeout`  - no answer within `timeoutMs`. The kernel accepts a connection
+ *                  for a listening socket even while the app's event loop is
+ *                  blocked, so a busy instance lands here, not in `refused`.
+ *   - `failed`   - any other error, such as a reset. It proves nothing either way.
+ *
+ * @returns {Promise<'answered' | 'refused' | 'timeout' | 'failed'>}
+ */
+export async function probeMcpPort(mcpPort, timeoutMs = 1500) {
 	const ctrl = new AbortController();
 	const timer = setTimeout(() => ctrl.abort(), timeoutMs);
 	try {
-		// A bare GET without a session returns HTTP 400 — that is still proof the
-		// in-process MCP server is listening and answering on this port.
 		await fetch(`http://127.0.0.1:${mcpPort}/mcp`, { method: 'GET', signal: ctrl.signal });
-		return true;
-	} catch {
-		return false;
+		return 'answered';
+	} catch (err) {
+		if (ctrl.signal.aborted) return 'timeout';
+		return isConnectionRefused(err) ? 'refused' : 'failed';
 	} finally {
 		clearTimeout(timer);
+	}
+}
+
+/** Quick liveness probe of the MCP HTTP endpoint (any response = up). */
+async function mcpPortResponds(mcpPort, timeoutMs = 1500) {
+	if (!mcpPort) return false;
+	return (await probeMcpPort(mcpPort, timeoutMs)) === 'answered';
+}
+
+/**
+ * How long `cellar mcp` waits at startup for a live but silent instance.
+ *
+ * A live Cellar can leave its MCP port silent for several seconds while its
+ * event loop is blocked by synchronous work. One 1.5 s probe used to turn that
+ * into "no Cellar instance is running". 25 s stays under the 30 s that agent
+ * hosts commonly allow an MCP server to start, so the host still shows our
+ * verdict rather than its own timeout.
+ */
+export const INSTANCE_ANSWER_WAIT_MS = 25000;
+
+/**
+ * Wait, within a bound, for the instance recorded for a workspace to answer on
+ * its MCP port, and say what was observed:
+ *
+ *   - `answered` - the port answered. `rt` is the record it answered for.
+ *   - `none`     - no runtime record, or one without an MCP port.
+ *   - `gone`     - the recorded process is not alive.
+ *   - `refused`  - the process is alive, but its MCP port still refused the
+ *                  connection when `waitMs` ran out.
+ *   - `silent`   - the process is alive, and the port neither answered nor refused
+ *                  within `waitMs`.
+ *
+ * A live process is waited on whatever the probe says: a refusal may be an
+ * instance that is still booting, and a timeout one whose event loop is blocked.
+ * Every probe that did not answer is retried until `waitMs` has passed. The record is read again before every probe, so a
+ * restart during the wait is followed to the new instance. The total wait is
+ * bounded: each probe's timeout is cut to the time left before the deadline,
+ * and no probe starts after it. The verdict comes from the last probe that ran
+ * its full timeout or got a real answer, so a probe cut short by the deadline
+ * never turns a refusal into `silent`.
+ *
+ * @param {() => any} readRt returns the current runtime record, or null
+ * @param {{
+ *   waitMs?: number,
+ *   probeTimeoutMs?: number,
+ *   pauseMs?: number,
+ *   probe?: (mcpPort: number, timeoutMs: number) => Promise<string>,
+ *   isPidAlive?: (pid: number) => boolean,
+ *   onSilence?: (rt: any, waitMs: number) => any
+ * }} [opts] `onSilence` is called once, after the first probe that got no answer.
+ * @returns {Promise<{ verdict: 'answered' | 'none' | 'gone' | 'refused' | 'silent', rt: any, waitedMs: number }>}
+ */
+export async function awaitInstanceAnswer(
+	readRt,
+	{
+		waitMs = INSTANCE_ANSWER_WAIT_MS,
+		probeTimeoutMs = 1500,
+		pauseMs = 250,
+		probe = probeMcpPort,
+		isPidAlive = pidAlive,
+		onSilence
+	} = {}
+) {
+	const start = Date.now();
+	const deadline = start + waitMs;
+	const result = (verdict, rt) => ({ verdict, rt, waitedMs: Date.now() - start });
+	let warned = false;
+	let last;
+	for (;;) {
+		const rt = readRt();
+		if (!rt || !rt.mcpPort) return result('none', rt);
+		if (!isPidAlive(rt.pid)) return result('gone', rt);
+		const budget = Math.min(probeTimeoutMs, deadline - Date.now());
+		if (budget <= 0) return result(last === 'refused' ? 'refused' : 'silent', rt);
+		const outcome = await probe(rt.mcpPort, budget);
+		if (outcome === 'answered') return result(outcome, rt);
+		if (outcome !== 'timeout' || budget === probeTimeoutMs) last = outcome;
+		const left = deadline - Date.now();
+		if (left > 0 && !warned) {
+			warned = true;
+			onSilence?.(rt, waitMs);
+		}
+		await new Promise((r) => setTimeout(r, Math.max(0, Math.min(pauseMs, left))));
 	}
 }
 
