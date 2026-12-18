@@ -220,6 +220,33 @@ describe('awaitInstanceAnswer', () => {
 		}
 	});
 
+	it('keeps a refusal as the verdict when the last probe is cut short by the deadline', async () => {
+		vi.useFakeTimers();
+		try {
+			const budgets: number[] = [];
+			const pending = awaitInstanceAnswer(() => ({ mcpPort: 1, pid: 1 }), {
+				waitMs: 1000,
+				probeTimeoutMs: 400,
+				pauseMs: 850,
+				isPidAlive: alive,
+				probe: (_port: number, timeoutMs: number) => {
+					budgets.push(timeoutMs);
+					// Refusal takes 100 ms; a probe given less than that times out first.
+					return new Promise((res) =>
+						setTimeout(() => res(timeoutMs < 100 ? 'timeout' : 'refused'), Math.min(timeoutMs, 100))
+					);
+				}
+			});
+			await vi.runAllTimersAsync();
+			const r = await pending;
+			// The probe at 0 ms refuses; the one at 950 ms gets 50 ms and times out at the deadline.
+			expect(budgets).toEqual([400, 50]);
+			expect(r.verdict).toBe('refused');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('follows a restart during the wait to the new instance', async () => {
 		let reads = 0;
 		const r = await awaitInstanceAnswer(() => (++reads < 3 ? { mcpPort: 1, pid: 1 } : { mcpPort: 2, pid: 2 }), {

@@ -286,7 +286,10 @@ export const INSTANCE_ANSWER_WAIT_MS = 25000;
  * instance that is still booting, and a timeout one whose event loop is blocked.
  * Every probe that did not answer is retried until `waitMs` has passed. The record is read again before every probe, so a
  * restart during the wait is followed to the new instance. The total wait is
- * bounded: each probe's timeout is cut to the time left before the deadline.
+ * bounded: each probe's timeout is cut to the time left before the deadline,
+ * and no probe starts after it. The verdict comes from the last probe that ran
+ * its full timeout or got a real answer, so a probe cut short by the deadline
+ * never turns a refusal into `silent`.
  *
  * @param {() => any} readRt returns the current runtime record, or null
  * @param {{
@@ -314,19 +317,22 @@ export async function awaitInstanceAnswer(
 	const deadline = start + waitMs;
 	const result = (verdict, rt) => ({ verdict, rt, waitedMs: Date.now() - start });
 	let warned = false;
+	let last;
 	for (;;) {
 		const rt = readRt();
 		if (!rt || !rt.mcpPort) return result('none', rt);
 		if (!isPidAlive(rt.pid)) return result('gone', rt);
-		const outcome = await probe(rt.mcpPort, Math.max(1, Math.min(probeTimeoutMs, deadline - Date.now())));
+		const budget = Math.min(probeTimeoutMs, deadline - Date.now());
+		if (budget <= 0) return result(last === 'refused' ? 'refused' : 'silent', rt);
+		const outcome = await probe(rt.mcpPort, budget);
 		if (outcome === 'answered') return result(outcome, rt);
+		if (outcome !== 'timeout' || budget === probeTimeoutMs) last = outcome;
 		const left = deadline - Date.now();
-		if (left <= 0) return result(outcome === 'refused' ? 'refused' : 'silent', rt);
-		if (!warned) {
+		if (left > 0 && !warned) {
 			warned = true;
 			onSilence?.(rt, waitMs);
 		}
-		await new Promise((r) => setTimeout(r, Math.min(pauseMs, left)));
+		await new Promise((r) => setTimeout(r, Math.max(0, Math.min(pauseMs, left))));
 	}
 }
 
