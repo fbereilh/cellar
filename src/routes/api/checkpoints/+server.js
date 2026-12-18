@@ -19,8 +19,10 @@ import {
  * Every response echoes the fresh `checkpoints` list so the UI updates in one round
  * trip. `path` is a workspace-relative notebook path (defaults to the active one).
  *
- * An unreadable `.cellar/checkpoints.json` answers 500 with the reason, so the
- * History panel shows it instead of an empty history.
+ * A checkpoint history that cannot be read - the notebook's own index under
+ * `.cellar/checkpoints/`, or an older Cellar's `.cellar/checkpoints.json` that is
+ * not yet split - answers 500 with the reason, so the History panel shows it
+ * instead of an empty history.
  */
 
 /** The SvelteKit error for a failed checkpoint call. */

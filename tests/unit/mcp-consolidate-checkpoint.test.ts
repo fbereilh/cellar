@@ -124,7 +124,7 @@ describe('a sweep that deletes an output-carrying cell is never throttled', () =
 		// The sidecar dir must EXIST before it is made unwritable, or the failure would
 		// be a mkdir one rather than the full-disk shape under test.
 		cpmod.createCheckpoint(target, { trigger: 'manual' });
-		const dir = join(WS, '.cellar', 'checkpoints');
+		const dir = cpmod.checkpointHistoryPaths(target).outputs;
 		const before = cpmod.listCheckpoints(target).length;
 		const sourceBefore = nbmod.listCells(target).map((c) => c.source);
 
@@ -148,7 +148,7 @@ describe('a sweep that deletes an output-carrying cell is never throttled', () =
 	it.skipIf(!chmodBlocksWrites)('sweeps anyway when the caller waives the guarantee, and SAYS what was lost', async () => {
 		const { target, doomedId } = notebookWithDisposableImportsCell('sweep-waived.ipynb');
 		cpmod.createCheckpoint(target, { trigger: 'manual' });
-		const dir = join(WS, '.cellar', 'checkpoints');
+		const dir = cpmod.checkpointHistoryPaths(target).outputs;
 		chmodSync(dir, 0o500);
 		let r: Awaited<ReturnType<typeof svc.consolidate>>;
 		try {
@@ -235,7 +235,7 @@ describe('what the AGENT is handed - the shipped registration, not the service f
 		const { target } = notebookWithDisposableImportsCell(nb);
 		cpmod.createCheckpoint(target, { trigger: 'manual' });
 		const { call } = await connectAgent();
-		const dir = join(WS, '.cellar', 'checkpoints');
+		const dir = cpmod.checkpointHistoryPaths(target).outputs;
 		chmodSync(dir, 0o500);
 		let r: { isError: boolean; payload: Record<string, unknown> };
 		try {

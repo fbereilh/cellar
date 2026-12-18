@@ -44,30 +44,46 @@
  * from which tool was called: a `set_cell_type` that keeps the outputs, and a
  * consolidate that deletes nothing, are both correctly on the throttled tier.
  *
- * STORAGE mirrors `ui-state.js`: a single JSON file under the workspace's
- * `.cellar/` dir (already gitignored in full), keyed by workspace-relative
- * notebook path, so history is per-project, port-independent, and never a git
- * diff. The in-memory `cache` is the source of truth once loaded; disk writes are
+ * STORAGE is ONE FOLDER PER NOTEBOOK under the workspace's `.cellar/` dir (already
+ * gitignored in full), so history is per-project, port-independent, and never a
+ * git diff:
+ *
+ *   .cellar/checkpoints/<slug>/index.json          that notebook's checkpoints: sources + metadata
+ *   .cellar/checkpoints/<slug>/outputs/<id>.json   one outputs sidecar per checkpoint
+ *
+ * `<slug>` is the notebook's file name plus a hash of its workspace-relative path
+ * (`slugFor`), and the index names the notebook it belongs to. A checkpoint call
+ * loads and writes ONLY the index of the notebook it is about, as compact JSON.
+ * This used to be ONE pretty-printed `.cellar/checkpoints.json` for every notebook
+ * in the workspace, so every write re-serialized the whole history of all of them
+ * on the server's main thread: on a 98-notebook workspace that file reached 361 MB,
+ * stalled the server for seconds per write, and sat at two thirds of the JavaScript
+ * string limit. Such a file is split into the per-notebook layout the first time
+ * the store is used, then kept as a backup - see `ensureMigrated`. Loaded indexes
+ * are cached in memory, which is the source of truth once loaded; disk writes are
  * debounced and flushed synchronously on process exit.
  *
- * THE INDEX IS WRITTEN ATOMICALLY AND AN UNREADABLE ONE IS NEVER TREATED AS EMPTY.
+ * AN INDEX IS WRITTEN ATOMICALLY AND AN UNREADABLE ONE IS NEVER TREATED AS EMPTY.
  * Every write goes to a temp file that is renamed over the index, so a kill in the
- * middle of a multi-second write leaves the old index whole. A missing index is an
- * empty history. An index that exists but cannot be read - a truncated file, bad
- * JSON, the wrong shape, or a file past the JavaScript string limit - makes every
- * checkpoint call throw `CheckpointIndexUnreadableError`. Nothing is written over
- * it and no sidecar is swept, because an empty cache plus the orphan sweep is
- * exactly how a single bad read used to delete the whole history. See `ensureLoaded`.
+ * middle of a write leaves the old index whole. A missing index is an empty
+ * history. An index that exists but cannot be read - a truncated file, bad JSON,
+ * the wrong shape, another notebook's index, or a file past the JavaScript string
+ * limit - makes every checkpoint call for THAT notebook throw
+ * `CheckpointIndexUnreadableError`. Nothing is written over it and none of its
+ * sidecars is swept or shed, because an empty history plus the orphan sweep is
+ * exactly how a single bad read used to delete the whole history. See
+ * `ensureHistory`. Other notebooks are unaffected.
  *
- * OUTPUTS ARE STORED OUT-OF-BAND, one file per checkpoint at
- * `.cellar/checkpoints/<id>.json`, and the index above holds only sources +
- * metadata. That split is what makes undo after a clear actually work. Inline,
- * every snapshot's outputs sat in the single index file, which is held in memory
- * and re-serialized on EVERY write — so a per-snapshot `MAX_SNAPSHOT_BYTES` cap had
- * to drop them, and it dropped them for exactly the output-heavy notebook
- * `clear_outputs` exists to shed weight from. Out-of-band the sidecar is written
- * ONCE, read only on restore, and deleted on eviction, so the repeated-write path
- * got CHEAPER at the same time as the guarantee got real.
+ * OUTPUTS ARE STORED OUT-OF-BAND, one sidecar per checkpoint in the notebook's
+ * `outputs/` folder, and the index holds only sources + metadata. That split is
+ * what makes undo after a clear actually work. Inline, every snapshot's outputs sat
+ * in the index, which is held in memory and re-serialized on EVERY write — so a
+ * per-snapshot `MAX_SNAPSHOT_BYTES` cap had to drop them, and it dropped them for
+ * exactly the output-heavy notebook `clear_outputs` exists to shed weight from.
+ * Out-of-band the sidecar is written ONCE, read only on restore, and deleted on
+ * eviction, so the repeated-write path got CHEAPER at the same time as the
+ * guarantee got real. Outputs an older Cellar stored inline are moved into
+ * sidecars by the same one-time split.
  *
  * THE CAP AND THE THROTTLE RIDE TOGETHER, ON THE RECOVERABLE TIER ONLY. That
  * symmetry is the design, not an accident of two separate edits: both are licensed
@@ -104,7 +120,11 @@
  * inversion is the guarantee — "the destructive action you just took is undoable"
  * is a promise about the newest snapshot, while an old checkpoint losing its
  * outputs is a degradation of history, not a broken promise. A shed snapshot is
- * flagged `outputsTruncated` and still restores its sources.
+ * flagged `outputsTruncated` and still restores its sources. The budget spans
+ * every notebook while only the notebook in use is loaded, so it counts the
+ * sidecars ON DISK (`sidecarLedger`, one scan per process, then kept up to date by
+ * this module's own writes and deletes) and loads another notebook's index only to
+ * flag a sidecar it sheds there. See `enforceOutputBudget`.
  *
  * THE ONE REMAINING CASE where outputs cannot be preserved is a WRITE that failed -
  * the sidecar itself (a full disk, an unwritable `.cellar/`, a payload past the JS
@@ -123,13 +143,27 @@
  * unambiguously knows an *agent* is about to act.
  */
 
-import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { join, dirname, relative, isAbsolute } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import {
+	constants as fsConstants,
+	copyFileSync,
+	existsSync,
+	linkSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeFileSync
+} from 'node:fs';
+import { join, relative, isAbsolute } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
 import { workspaceRoot } from '$lib/server/fstree';
 import { listCells, replaceCells, resolveNotebookPath } from '$lib/server/notebook';
 import { publishGlobal } from '$lib/server/events';
 import { atomicWriteFileSync } from '$lib/server/atomic-write';
+import { logInfo } from '$lib/server/logs';
 import type { CellView } from './types';
 
 /** Why a checkpoint was taken. */
@@ -189,14 +223,15 @@ export interface Checkpoint {
 	outputsTruncated?: boolean;
 	/** Why the outputs are missing, when the sidecar could not be written or read. */
 	outputsError?: string;
-	/** True while `.cellar/checkpoints/<id>.json` holds this snapshot's outputs. */
+	/** True while the notebook's `outputs/<id>.json` holds this snapshot's outputs. */
 	outputsStored?: boolean;
 	/** Serialized size of that sidecar, for the store-wide budget. */
 	outputBytes?: number;
 	/**
 	 * Sources + metadata. `outputs` is EMPTY here whenever `outputsStored` is set —
 	 * the outputs live in the sidecar. A checkpoint written by an older Cellar has
-	 * neither flag and carries its outputs inline; `snapshotCells` reads both shapes.
+	 * neither flag and carries its outputs inline; the one-time split moves them
+	 * into a sidecar, and `snapshotCells` still reads both shapes.
 	 */
 	cells: CellView[];
 }
@@ -256,16 +291,61 @@ const CHECKPOINT_EVERY_N_ACTIONS = 5;
  */
 const CHECKPOINT_MAX_GAP_MS = 3 * 60 * 1000;
 
-let cache: Record<string, Checkpoint[]> | null = null;
+/** A notebook folder's index file and its sidecar folder, inside `.cellar/checkpoints/<slug>/`. */
+const INDEX_FILE = 'index.json';
+const OUTPUTS_DIR = 'outputs';
+/** The per-notebook index format. An index naming another version is refused, never guessed at. */
+const INDEX_VERSION = 1;
 /**
- * Set while the index on disk exists but cannot be read. `sig` is the file's
- * identity at that read, so a later call retries only once the file has changed
- * (repaired, replaced or moved aside) instead of re-reading a huge broken file on
- * every call.
+ * How many notebook histories stay in memory. A clean one past this is dropped after
+ * a flush and read again from disk when next used, so a long session that touches
+ * every notebook does not end up holding every history, which is what the single
+ * index used to do.
  */
-let unreadable: { sig: string; message: string } | null = null;
+const MAX_LOADED_HISTORIES = 16;
+/** How long a split that failed for a reason other than an unreadable file waits before trying again. */
+const SPLIT_RETRY_MS = 5 * 60 * 1000;
+/** A notebook folder's name: a readable stem plus 16 hex digits of the path's hash. */
+const SLUG_PATTERN = /^[^.].*-[0-9a-f]{16}$/;
+/** A checkpoint id is a file name here, so the split refuses any other shape. */
+const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+/** One notebook's history, as loaded from its folder. */
+interface History {
+	/** Workspace-relative notebook path, the key every caller addresses it by. */
+	key: string;
+	slug: string;
+	/** Absolute folder path, fixed at load, so a late debounced write lands where it was read. */
+	dir: string;
+	list: Checkpoint[];
+	dirty: boolean;
+}
+
+/** The on-disk shape of one notebook's `index.json`. */
+interface IndexFile {
+	version: number;
+	notebook: string;
+	checkpoints: Checkpoint[];
+}
+
+/** Loaded histories by notebook key, least recently used first. */
+const histories = new Map<string, History>();
+/**
+ * Notebooks whose index exists but cannot be read. `sig` is the file's identity at
+ * that read, so a later call retries only once the file has changed (repaired,
+ * replaced or moved aside) instead of re-reading a broken file on every call.
+ */
+const unreadable = new Map<string, { sig: string; message: string; summary: string }>();
+/**
+ * Set once this process has seen no single-file index left to split. Until then
+ * every checkpoint call first tries the split, because any notebook's history may
+ * still be inside that file.
+ */
+let splitDone = false;
+/** Why the split of the single-file index failed, so a call does not re-read a huge file it cannot use. */
+let splitFailure: { sig: string; message: string; summary: string; at: number; retryAfterMs: number | null } | null =
+	null;
 let writeTimer: ReturnType<typeof setTimeout> | null = null;
-let dirty = false;
 let exitHookInstalled = false;
 
 /** Per-notebook count of agent actions since the last auto checkpoint (in-memory only). */
@@ -273,17 +353,47 @@ const actionsSinceCheckpoint = new Map<string, number>();
 /** Per-notebook timestamp of the last auto checkpoint, for the time backstop (in-memory only). */
 const lastAutoCheckpointAt = new Map<string, number>();
 
-function storePath(): string {
-	return join(workspaceRoot(), '.cellar', 'checkpoints.json');
+function cellarDir(): string {
+	return join(workspaceRoot(), '.cellar');
 }
 
-/** Directory holding one outputs sidecar per checkpoint. */
-function outputsDir(): string {
-	return join(workspaceRoot(), '.cellar', 'checkpoints');
+/** The single-file index an older Cellar wrote for every notebook at once. */
+function legacyIndexPath(): string {
+	return join(cellarDir(), 'checkpoints.json');
 }
 
-function outputsPath(id: string): string {
-	return join(outputsDir(), `${id}.json`);
+/** The folder holding one sub-folder per notebook. An older Cellar kept its sidecars flat in it. */
+function historyRoot(): string {
+	return join(cellarDir(), 'checkpoints');
+}
+
+/**
+ * The folder name for a notebook's history: its file name, so a person can find it,
+ * plus a hash of the whole key, so two notebooks never share a folder. Never starts
+ * with a dot, so it is never mistaken for a temp or staging folder.
+ */
+function slugFor(key: string): string {
+	const stem = (key.split(/[\\/]/).pop() || 'notebook').replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\./, '_');
+	const hash = createHash('sha256').update(key).digest('hex').slice(0, 16);
+	return `${stem.slice(0, 64)}-${hash}`;
+}
+
+function indexPathOf(h: History): string {
+	return join(h.dir, INDEX_FILE);
+}
+
+function outputsDirOf(h: History): string {
+	return join(h.dir, OUTPUTS_DIR);
+}
+
+function outputsPath(h: History, id: string): string {
+	return join(outputsDirOf(h), `${id}.json`);
+}
+
+/** A path as the user sees it in a message: relative to the workspace. */
+function shown(p: string): string {
+	const rel = relative(workspaceRoot(), p);
+	return rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel : p;
 }
 
 /** The message a failed sidecar write / read reports as `outputsError`. */
@@ -295,16 +405,76 @@ function outputsErrorText(e: unknown): string {
 }
 
 /**
+ * Every outputs sidecar on disk, by `<slug>/<id>`, with its size and age - what the
+ * store-wide budget counts. Scanned once per process, then kept up to date by
+ * `writeSidecar` and `removeSidecar`. Only the folders of a notebook with a history
+ * are counted: one loaded in this process, or one with an `index.json` on disk. A
+ * folder whose index was moved aside holds files Cellar may not delete, and counting
+ * them would make every other notebook shed its outputs to pay for them. The age is
+ * the file's modification time, which is when the checkpoint was taken: a sidecar is
+ * written once and never touched again, and the split sets it from the checkpoint's
+ * own time.
+ */
+let sidecarLedger: Map<string, { bytes: number; at: number }> | null = null;
+
+function scanSidecars(): Map<string, { bytes: number; at: number }> {
+	const ledger = new Map<string, { bytes: number; at: number }>();
+	let slugs: string[];
+	try {
+		slugs = readdirSync(historyRoot());
+	} catch {
+		return ledger;
+	}
+	const loaded = new Set([...histories.values()].map((h) => h.slug));
+	for (const slug of slugs) {
+		if (!SLUG_PATTERN.test(slug)) continue;
+		if (!loaded.has(slug) && !existsSync(join(historyRoot(), slug, INDEX_FILE))) continue;
+		let names: string[];
+		try {
+			names = readdirSync(join(historyRoot(), slug, OUTPUTS_DIR));
+		} catch {
+			continue;
+		}
+		for (const name of names) {
+			if (!name.endsWith('.json') || name.startsWith('.')) continue;
+			try {
+				const st = statSync(join(historyRoot(), slug, OUTPUTS_DIR, name));
+				if (st.isFile()) ledger.set(`${slug}/${name.slice(0, -'.json'.length)}`, { bytes: st.size, at: st.mtimeMs });
+			} catch {}
+		}
+	}
+	return ledger;
+}
+
+/** Write a sidecar and count it. Throws what the write throws. */
+function writeSidecar(h: History, id: string, json: string): void {
+	mkdirSync(outputsDirOf(h), { recursive: true });
+	const p = outputsPath(h, id);
+	writeFileSync(p, json);
+	if (!sidecarLedger) return;
+	// The file's own time, so it orders against scanned sidecars on the same clock.
+	let at = Date.now();
+	try {
+		at = statSync(p).mtimeMs;
+	} catch {}
+	sidecarLedger.set(`${h.slug}/${id}`, { bytes: Buffer.byteLength(json), at });
+}
+
+/** Delete a sidecar and stop counting it. */
+function removeSidecar(h: History, id: string): void {
+	try {
+		rmSync(outputsPath(h, id), { force: true });
+	} catch {}
+	sidecarLedger?.delete(`${h.slug}/${id}`);
+}
+
+/**
  * Drop a checkpoint's outputs: delete its sidecar and record that it no longer
  * holds them. The checkpoint itself survives and still restores its sources — this
  * is the budget's eviction step, not a deletion.
  */
-function shedOutputs(cp: Checkpoint, reason: string): void {
-	if (cp.outputsStored) {
-		try {
-			rmSync(outputsPath(cp.id), { force: true });
-		} catch {}
-	}
+function shedOutputs(h: History, cp: Checkpoint, reason: string): void {
+	if (cp.outputsStored) removeSidecar(h, cp.id);
 	cp.outputsStored = false;
 	delete cp.outputBytes;
 	cp.outputsTruncated = true;
@@ -312,37 +482,56 @@ function shedOutputs(cp: Checkpoint, reason: string): void {
 }
 
 /**
- * Keep the sidecar store under `outputBudgetBytes()` by shedding the
- * OLDEST sidecars first. `keepId` — the snapshot just taken — is never shed even
- * when it alone exceeds the budget: it is the one whose outputs a destructive
+ * Keep the sidecar store under `outputBudgetBytes()` by shedding the OLDEST sidecars
+ * first, across every notebook. `keepId` — the snapshot just taken — is never shed
+ * even when it alone exceeds the budget: it is the one whose outputs a destructive
  * action's undo depends on, and the next checkpoint's own budget pass ages it out
  * once it is no longer the newest.
+ *
+ * The total comes from the sidecar ledger, not from loaded indexes, because only the
+ * notebook in use is loaded. Shedding a sidecar of another notebook loads that
+ * notebook's index to flag the entry, and is skipped when that index cannot be read:
+ * a sidecar is never deleted behind an index that may still reference it. Such a
+ * folder's files stop counting for the rest of the process, so they cannot make
+ * every other notebook shed its outputs on their behalf.
  */
-function enforceOutputBudget(store: Record<string, Checkpoint[]>, keepId: string): void {
-	const stored: Checkpoint[] = [];
+function enforceOutputBudget(keepId: string): void {
+	const ledger = (sidecarLedger ??= scanSidecars());
 	let total = 0;
-	for (const list of Object.values(store)) {
-		for (const cp of list) {
-			if (!cp.outputsStored) continue;
-			stored.push(cp);
-			total += cp.outputBytes ?? 0;
-		}
-	}
+	for (const e of ledger.values()) total += e.bytes;
 	const budget = outputBudgetBytes();
 	if (total <= budget) return;
-	stored.sort((a, b) => a.at - b.at);
-	for (const cp of stored) {
+	const oldestFirst = [...ledger.entries()].sort((a, b) => a[1].at - b[1].at);
+	for (const [entryKey, entry] of oldestFirst) {
 		if (total <= budget) break;
-		if (cp.id === keepId) continue;
-		total -= cp.outputBytes ?? 0;
-		shedOutputs(cp, 'shed to keep the checkpoint store under its size budget');
+		if (!ledger.has(entryKey)) continue; // swept as an orphan while loading its owner
+		const [slug, id] = entryKey.split('/');
+		if (id === keepId) continue;
+		const owner = historyForSlug(slug);
+		if (!owner) {
+			for (const k of [...ledger.keys()]) {
+				if (!k.startsWith(`${slug}/`)) continue;
+				total -= ledger.get(k)!.bytes;
+				ledger.delete(k);
+			}
+			continue;
+		}
+		if (!ledger.has(entryKey)) {
+			total -= entry.bytes; // loading the owner swept it as an orphan
+			continue;
+		}
+		const cp = owner.list.find((c) => c.id === id && c.outputsStored);
+		if (!cp) continue;
+		total -= entry.bytes;
+		shedOutputs(owner, cp, 'shed to keep the checkpoint store under its size budget');
+		markDirty(owner);
 	}
 }
 
 /**
- * Delete sidecars no checkpoint refers to any more — a partial write this process
- * could not clean up, or a crash mid-write. Runs
- * once, from the single `ensureLoaded` miss, so it costs one readdir per process.
+ * Delete sidecars a notebook's index no longer refers to — a partial write this
+ * process could not clean up, or a crash mid-write. Runs once per load of that
+ * notebook's index, over that notebook's own `outputs/` folder only.
  *
  * It runs ONLY over an index that was really read. A missing index, or one that
  * exists but could not be read, is never swept against: every sidecar would look
@@ -360,18 +549,23 @@ function enforceOutputBudget(store: Record<string, Checkpoint[]>, keepId: string
  * which the per-folder instance lock otherwise prevents) can sweep a sidecar the
  * first has written but not yet flushed into its index. It degrades honestly rather
  * than silently — the later restore finds the file gone, sheds the entry and reports
- * `outputsTruncated` — and it is the same last-writer-wins hazard `checkpoints.json`
+ * `outputsTruncated` — and it is the same last-writer-wins hazard each index file
  * itself already carries between two instances.
  */
-function sweepOrphanOutputs(store: Record<string, Checkpoint[]>): void {
+function sweepOrphanOutputs(h: History): void {
+	let names: string[];
 	try {
-		const live = new Set<string>();
-		for (const list of Object.values(store)) for (const cp of list) if (cp.outputsStored) live.add(cp.id);
-		for (const name of readdirSync(outputsDir())) {
-			if (!name.endsWith('.json')) continue;
-			if (!live.has(name.slice(0, -'.json'.length))) rmSync(join(outputsDir(), name), { force: true });
-		}
-	} catch {}
+		names = readdirSync(outputsDirOf(h));
+	} catch {
+		return;
+	}
+	const live = new Set<string>();
+	for (const cp of h.list) if (cp.outputsStored) live.add(cp.id);
+	for (const name of names) {
+		if (!name.endsWith('.json') || name.startsWith('.')) continue;
+		const id = name.slice(0, -'.json'.length);
+		if (!live.has(id)) removeSidecar(h, id);
+	}
 }
 
 /** Workspace-relative key for a notebook path (absolute, relative, or nullish → active). */
@@ -384,22 +578,36 @@ function keyFor(nb?: string | null): string {
 }
 
 /**
- * Thrown by every checkpoint call while `.cellar/checkpoints.json` exists but cannot
- * be read. The file and every sidecar are left as they are; see the header.
+ * Thrown by every checkpoint call for a notebook whose history cannot be read: its
+ * own `index.json` exists but is unreadable, or the single-file index an older
+ * Cellar wrote is still waiting to be split and cannot be. The files and every
+ * sidecar are left as they are; see the header. `summary` is the one-line cause a
+ * refusal names.
  */
 export class CheckpointIndexUnreadableError extends Error {
-	constructor(message: string) {
+	summary: string;
+	constructor(message: string, summary: string) {
 		super(message);
 		this.name = 'CheckpointIndexUnreadableError';
+		this.summary = summary;
 	}
 }
 
-/** Whether the index on disk is known to be unreadable right now. */
-export function checkpointIndexUnreadable(): boolean {
-	return unreadable !== null;
+/** Whether this notebook's checkpoint history is known to be unreadable right now. */
+export function checkpointIndexUnreadable(nb?: string | null): boolean {
+	return splitFailure !== null || unreadable.has(keyFor(nb));
 }
 
-/** The index file's identity, so a changed file is read again. */
+/**
+ * Where a notebook's history lives: its folder, its `index.json` and its `outputs/`
+ * folder. For messages and tests; nothing is created.
+ */
+export function checkpointHistoryPaths(nb?: string | null): { dir: string; index: string; outputs: string } {
+	const dir = join(historyRoot(), slugFor(keyFor(nb)));
+	return { dir, index: join(dir, INDEX_FILE), outputs: join(dir, OUTPUTS_DIR) };
+}
+
+/** A file's identity, so a changed file is read again. */
 function fileSignature(p: string): string {
 	try {
 		const st = statSync(p);
@@ -409,56 +617,392 @@ function fileSignature(p: string): string {
 	}
 }
 
-/** Record that the index cannot be read, and throw the error every caller sees. */
-function refuseUnreadable(p: string, why: string): never {
+/** Whether a parsed `index.json` has the per-notebook index shape. */
+function isIndexFile(v: unknown): v is IndexFile {
+	if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+	const o = v as Partial<IndexFile>;
+	return o.version === INDEX_VERSION && typeof o.notebook === 'string' && Array.isArray(o.checkpoints);
+}
+
+/** Record that a notebook's index cannot be read, and throw the error every caller sees. */
+function refuseUnreadable(key: string, p: string, why: string): never {
+	const file = shown(p);
+	const folder = shown(join(p, '..'));
 	const message =
-		`The checkpoint history in .cellar/checkpoints.json could not be read (${why}). ` +
-		'Cellar has not changed that file or any stored outputs, and checkpoints are off for this workspace until it can be read. ' +
-		'Repair the file, or move it aside to start a new history. ' +
-		'The stored outputs in .cellar/checkpoints/ are kept while no history file exists; ' +
-		'the first start that reads a new history file deletes the ones it does not reference.';
-	unreadable = { sig: fileSignature(p), message };
-	throw new CheckpointIndexUnreadableError(message);
+		`The checkpoint history of ${key} in ${file} could not be read (${why}). ` +
+		'Cellar has not changed that file or any stored outputs, and checkpoints are off for this notebook until it can be read. ' +
+		'Repair the file, or move it aside to start a new history for this notebook. ' +
+		`The stored outputs in ${folder}/${OUTPUTS_DIR} are kept while no history file exists there; ` +
+		'the first start that reads a new history file there deletes the ones it does not reference, ' +
+		`so move the whole ${folder} folder aside to keep them.`;
+	const summary = `the checkpoint index ${file} could not be read (${why}); repair it or move it aside`;
+	unreadable.set(key, { sig: fileSignature(p), message, summary });
+	throw new CheckpointIndexUnreadableError(message, summary);
 }
 
 /**
- * Load the store once. A MISSING file is an empty store. A file that exists but
- * cannot be read or parsed, or is not the store's shape, throws
- * `CheckpointIndexUnreadableError`: the cache stays unloaded, so nothing can be
- * written over the file, and the orphan sweep does not run. The sweep also skips a
- * missing index: with no index there is nothing to tell an orphan from a sidecar of
- * an index that was moved aside.
+ * Load one notebook's history. A MISSING `index.json` is an empty history. A file
+ * that exists but cannot be read or parsed, is not the index shape, or names another
+ * notebook throws `CheckpointIndexUnreadableError`: the history stays unloaded, so
+ * nothing can be written over the file, and the orphan sweep does not run. The
+ * sweep also skips a missing index: with no index there is nothing to tell an orphan
+ * from a sidecar of an index that was moved aside.
+ *
+ * The single-file index of an older Cellar is split first, since this notebook's
+ * history may still be inside it.
  */
-function ensureLoaded(): Record<string, Checkpoint[]> {
-	if (cache !== null) return cache;
-	const p = storePath();
-	if (unreadable && fileSignature(p) === unreadable.sig) throw new CheckpointIndexUnreadableError(unreadable.message);
+function ensureHistory(key: string): History {
+	ensureMigrated();
+	const hit = histories.get(key);
+	if (hit) {
+		histories.delete(key); // most recently used goes last
+		histories.set(key, hit);
+		return hit;
+	}
+	const slug = slugFor(key);
+	const dir = join(historyRoot(), slug);
+	const p = join(dir, INDEX_FILE);
+	const known = unreadable.get(key);
+	if (known && fileSignature(p) === known.sig) throw new CheckpointIndexUnreadableError(known.message, known.summary);
 	let text: string | null;
 	try {
 		text = readFileSync(p, 'utf8');
 	} catch (e) {
-		if ((e as { code?: string } | null)?.code !== 'ENOENT') refuseUnreadable(p, outputsErrorText(e));
+		if ((e as { code?: string } | null)?.code !== 'ENOENT') refuseUnreadable(key, p, outputsErrorText(e));
 		text = null;
 	}
-	let store: Record<string, Checkpoint[]> = {};
+	let list: Checkpoint[] = [];
 	if (text !== null) {
 		let parsed: unknown;
 		try {
 			parsed = JSON.parse(text);
 		} catch (e) {
-			refuseUnreadable(p, outputsErrorText(e));
+			refuseUnreadable(key, p, outputsErrorText(e));
 		}
-		// Dynamic disk boundary: shape-guard to a plain object of arrays, then cast
-		// (individual entries are trusted as written).
-		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Object.values(parsed).every(Array.isArray)) {
-			refuseUnreadable(p, 'unexpected shape');
-		}
-		store = parsed as Record<string, Checkpoint[]>;
+		// Dynamic disk boundary: shape-guard the file, then trust its entries as written.
+		if (!isIndexFile(parsed)) refuseUnreadable(key, p, 'unexpected shape');
+		if (parsed.notebook !== key) refuseUnreadable(key, p, `it is the history of ${parsed.notebook}`);
+		list = parsed.checkpoints;
 	}
-	cache = store;
-	unreadable = null;
-	if (text !== null) sweepOrphanOutputs(cache);
-	return cache;
+	unreadable.delete(key);
+	const h: History = { key, slug, dir, list, dirty: false };
+	histories.set(key, h);
+	if (text !== null) sweepOrphanOutputs(h);
+	return h;
+}
+
+/**
+ * The history that owns a notebook folder, loaded if needed - for the budget, which
+ * finds a sidecar by folder and must flag the entry that references it. Null when
+ * the folder has no readable index of its own, in which case nothing in it may be
+ * deleted. Loading runs that notebook's orphan sweep, exactly as `ensureHistory` does.
+ */
+function historyForSlug(slug: string): History | null {
+	for (const h of histories.values()) if (h.slug === slug) return h;
+	const dir = join(historyRoot(), slug);
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(readFileSync(join(dir, INDEX_FILE), 'utf8'));
+	} catch {
+		return null;
+	}
+	if (!isIndexFile(parsed) || slugFor(parsed.notebook) !== slug) return null;
+	const h: History = { key: parsed.notebook, slug, dir, list: parsed.checkpoints, dirty: false };
+	unreadable.delete(h.key);
+	histories.set(h.key, h);
+	sweepOrphanOutputs(h);
+	return h;
+}
+
+/** The serialized index of one notebook: compact, since nobody reads it by eye and size is the cost. */
+function serializeIndex(key: string, list: Checkpoint[]): string {
+	const file: IndexFile = { version: INDEX_VERSION, notebook: key, checkpoints: list };
+	return JSON.stringify(file) + '\n';
+}
+
+/**
+ * Split the single-file index an older Cellar wrote into one folder per notebook,
+ * once. It holds every notebook's history, often with outputs stored inline, and
+ * every write re-serialized all of it; see the header.
+ *
+ * THE OLD FILE IS THE TRUTH UNTIL THE NEW ONES ARE VERIFIED. The split builds the
+ * whole new layout in a hidden staging folder beside the per-notebook folders:
+ * inline outputs are written out as sidecars, the old flat sidecars are hard-linked
+ * (copied where links are not supported, never moved) and each notebook's index is
+ * written. Every staged index is then read back and checked: it parses, names its
+ * notebook, holds every checkpoint id, and every sidecar it claims exists at the
+ * expected size. Only then is the staging moved into place and the old file renamed
+ * to `checkpoints.json.backup`, which is kept for the user to delete. The old flat
+ * sidecars are removed last, since each now lives in its notebook's folder. Any
+ * failure before the rename deletes the staging folder and leaves the old file and
+ * every old sidecar exactly as they were, and the store refuses with the reason.
+ *
+ * A notebook that already has a folder (a split that stopped after moving its
+ * staging into place, or history made by an older Cellar after a split) is merged:
+ * entries already in its index are kept as they are and only new ids are added, so
+ * running the split twice changes nothing.
+ *
+ * STATED LIMIT: a kill between the rename and the removal of the old flat sidecars
+ * leaves those files in `.cellar/checkpoints/` for the user to delete. They are
+ * hard links to the moved sidecars, or copies where links are not supported.
+ */
+function ensureMigrated(): void {
+	if (splitDone) return;
+	const p = legacyIndexPath();
+	if (splitFailure) {
+		const changed = fileSignature(p) !== splitFailure.sig;
+		const due = splitFailure.retryAfterMs !== null && Date.now() - splitFailure.at >= splitFailure.retryAfterMs;
+		if (!changed && !due) throw new CheckpointIndexUnreadableError(splitFailure.message, splitFailure.summary);
+	}
+	const sig = fileSignature(p);
+	let text: string | null;
+	try {
+		text = readFileSync(p, 'utf8');
+	} catch (e) {
+		if ((e as { code?: string } | null)?.code !== 'ENOENT') failUnreadableLegacy(sig, outputsErrorText(e));
+		text = null;
+	}
+	if (text === null) {
+		splitDone = true;
+		splitFailure = null;
+		return;
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(text);
+	} catch (e) {
+		failUnreadableLegacy(sig, outputsErrorText(e));
+	}
+	text = null; // the parsed store is all the split needs; let the string go
+	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Object.values(parsed).every(Array.isArray)) {
+		failUnreadableLegacy(sig, 'unexpected shape');
+	}
+	const store = parsed as Record<string, unknown[]>;
+	for (const list of Object.values(store)) {
+		for (const cp of list) {
+			const c = cp as Partial<Checkpoint> | null;
+			if (!c || typeof c !== 'object' || typeof c.id !== 'string' || !ID_PATTERN.test(c.id) || !Array.isArray(c.cells)) {
+				failUnreadableLegacy(sig, 'unexpected shape');
+			}
+		}
+	}
+	const staging = join(historyRoot(), `.split-${process.pid}-${Date.now()}`);
+	let installed: SplitResult;
+	try {
+		installed = splitLegacyStore(store as Record<string, Checkpoint[]>, staging);
+	} catch (e) {
+		try {
+			rmSync(staging, { recursive: true, force: true });
+		} catch {}
+		failSplit(sig, e instanceof SplitRefusal ? e.message : outputsErrorText(e));
+	}
+	const backup = existsSync(`${p}.backup`) ? `${p}.backup-${Date.now()}` : `${p}.backup`;
+	try {
+		renameSync(p, backup);
+	} catch (e) {
+		failSplit(sig, outputsErrorText(e));
+	}
+	for (const flat of installed.flatSidecars) {
+		try {
+			rmSync(flat, { force: true });
+		} catch {}
+	}
+	splitDone = true;
+	splitFailure = null;
+	sidecarLedger = null; // the split added sidecars; count them afresh on the next budget pass
+	logInfo(
+		'checkpoints',
+		`Moved the checkpoint history of ${installed.notebooks} notebook(s) from .cellar/checkpoints.json into one folder per notebook in .cellar/checkpoints/. ` +
+			`The old file is kept as ${shown(backup)}; delete it once you no longer need it.`
+	);
+}
+
+/** What a finished split did, for the cleanup that follows its commit. */
+interface SplitResult {
+	notebooks: number;
+	/** Old flat sidecars that now live in a notebook folder, to remove once the old index is renamed. */
+	flatSidecars: string[];
+}
+
+/** One notebook's part of a split: where it is staged, where it goes, and what to verify. */
+interface SplitPlan {
+	key: string;
+	staged: string;
+	target: string;
+	/** The target folder already exists, so its files are moved in one by one. */
+	merge: boolean;
+	/** Every checkpoint id the staged index must hold, in order. */
+	ids: string[];
+	/** Each sidecar staged for this notebook, with its expected size. */
+	sidecars: Map<string, number>;
+}
+
+/** A split stopped by something other than a failed system call, with the reason to show. */
+class SplitRefusal extends Error {}
+
+/**
+ * Stage, verify and install the per-notebook layout for every notebook in `store`.
+ * Throws on any failure before the install, leaving the old file and old sidecars
+ * untouched; the caller removes the staging folder. See `ensureMigrated`.
+ */
+function splitLegacyStore(store: Record<string, Checkpoint[]>, staging: string): SplitResult {
+	const root = historyRoot();
+	// A staging folder left by a split that was killed holds only links and copies.
+	try {
+		for (const name of readdirSync(root)) {
+			if (name.startsWith('.split-')) rmSync(join(root, name), { recursive: true, force: true });
+		}
+	} catch {}
+	const plans: SplitPlan[] = [];
+	const flatSidecars: string[] = [];
+	for (const key of Object.keys(store)) {
+		const list = store[key];
+		if (!list.length) continue;
+		const slug = slugFor(key);
+		const target = join(root, slug);
+		const existing = readTargetIndex(target, key);
+		const staged = join(staging, slug);
+		mkdirSync(join(staged, OUTPUTS_DIR), { recursive: true });
+		const kept = new Set(existing?.map((c) => c.id));
+		const added: Checkpoint[] = [];
+		const sidecars = new Map<string, number>();
+		for (const old of list) {
+			if (kept.has(old.id)) {
+				// Already split. Its old flat sidecar, if one is still there, is redundant.
+				const flat = join(root, `${old.id}.json`);
+				const moved = join(target, OUTPUTS_DIR, `${old.id}.json`);
+				if (old.outputsStored && existsSync(flat) && existsSync(moved)) flatSidecars.push(flat);
+				continue;
+			}
+			const cp: Checkpoint = { ...old, cells: old.cells.map((c) => ({ ...c, outputs: [] })) };
+			const dest = join(staged, OUTPUTS_DIR, `${old.id}.json`);
+			if (old.outputsStored) {
+				const flat = join(root, `${old.id}.json`);
+				if (existsSync(flat)) {
+					linkOrCopy(flat, dest);
+					flatSidecars.push(flat);
+					sidecars.set(old.id, statSync(flat).size);
+				} else {
+					// The index claimed outputs whose file is gone: say so now rather than at restore.
+					cp.outputsStored = false;
+					delete cp.outputBytes;
+					cp.outputsTruncated = true;
+					cp.outputsError = 'the stored outputs could not be read (ENOENT)';
+				}
+			} else if (old.cells.some((c) => c?.outputs?.length)) {
+				// Outputs an older Cellar stored inline: the positional sidecar shape `snapshotCells`
+				// reads. A plain write, like every sidecar: syncing each one to disk cost about 4 ms
+				// a file, seconds for a large history, and the backup keeps the original bytes.
+				const json = JSON.stringify(old.cells.map((c) => c?.outputs ?? []));
+				writeFileSync(dest, json);
+				cp.outputsStored = true;
+				cp.outputBytes = Buffer.byteLength(json);
+				sidecars.set(old.id, cp.outputBytes);
+			}
+			if (cp.outputsStored && Number.isFinite(cp.at)) {
+				// The budget orders sidecars by file time; this keeps a split one at its checkpoint's age.
+				utimesSync(dest, cp.at / 1000, cp.at / 1000);
+			}
+			added.push(cp);
+		}
+		const merged = existing ? [...existing, ...added].sort((a, b) => (a.at ?? 0) - (b.at ?? 0)) : added;
+		atomicWriteFileSync(join(staged, INDEX_FILE), serializeIndex(key, merged));
+		plans.push({ key, staged, target, merge: existsSync(target), ids: merged.map((c) => c.id), sidecars });
+		delete store[key]; // let the old entries go as soon as they are staged
+	}
+	// Verify every staged notebook before anything is moved into place.
+	for (const plan of plans) {
+		let back: unknown;
+		try {
+			back = JSON.parse(readFileSync(join(plan.staged, INDEX_FILE), 'utf8'));
+		} catch (e) {
+			throw new SplitRefusal(`the new history of ${plan.key} did not read back (${outputsErrorText(e)})`);
+		}
+		const ids = isIndexFile(back) && back.notebook === plan.key ? back.checkpoints.map((c) => c.id) : null;
+		if (!ids || ids.length !== plan.ids.length || ids.some((id, i) => id !== plan.ids[i])) {
+			throw new SplitRefusal(`the new history of ${plan.key} did not read back as written`);
+		}
+		for (const [id, bytes] of plan.sidecars) {
+			let size: number;
+			try {
+				size = statSync(join(plan.staged, OUTPUTS_DIR, `${id}.json`)).size;
+			} catch (e) {
+				throw new SplitRefusal(`a stored output of ${plan.key} was not staged (${outputsErrorText(e)})`);
+			}
+			if (size !== bytes) throw new SplitRefusal(`a stored output of ${plan.key} was staged at the wrong size`);
+		}
+	}
+	// Install. A new notebook folder is one rename; an existing one takes each new
+	// sidecar and then its index, so the index never names a file that is not there.
+	for (const plan of plans) {
+		if (!plan.merge) {
+			renameSync(plan.staged, plan.target);
+			continue;
+		}
+		mkdirSync(join(plan.target, OUTPUTS_DIR), { recursive: true });
+		for (const id of plan.sidecars.keys()) {
+			renameSync(join(plan.staged, OUTPUTS_DIR, `${id}.json`), join(plan.target, OUTPUTS_DIR, `${id}.json`));
+		}
+		renameSync(join(plan.staged, INDEX_FILE), join(plan.target, INDEX_FILE));
+	}
+	rmSync(staging, { recursive: true, force: true });
+	return { notebooks: plans.length, flatSidecars };
+}
+
+/**
+ * The checkpoints already in a notebook folder the split is about to write into, or
+ * null when it has no index. An index there that cannot be read stops the split:
+ * merging into it would mean writing over a file nobody could check.
+ */
+function readTargetIndex(target: string, key: string): Checkpoint[] | null {
+	const p = join(target, INDEX_FILE);
+	let text: string;
+	try {
+		text = readFileSync(p, 'utf8');
+	} catch (e) {
+		if ((e as { code?: string } | null)?.code === 'ENOENT') return null;
+		throw new SplitRefusal(`${shown(p)} could not be read (${outputsErrorText(e)})`);
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(text);
+	} catch (e) {
+		throw new SplitRefusal(`${shown(p)} could not be read (${outputsErrorText(e)})`);
+	}
+	if (!isIndexFile(parsed) || parsed.notebook !== key) throw new SplitRefusal(`${shown(p)} could not be read (unexpected shape)`);
+	return parsed.checkpoints;
+}
+
+/** Give `dest` the bytes of `src` without moving `src`: a hard link, or a copy where links are not supported. */
+function linkOrCopy(src: string, dest: string): void {
+	try {
+		linkSync(src, dest);
+	} catch {
+		copyFileSync(src, dest, fsConstants.COPYFILE_FICLONE);
+	}
+}
+
+/** The single-file index cannot be read: refuse every call until it changes. */
+function failUnreadableLegacy(sig: string, why: string): never {
+	const message =
+		`The checkpoint history in .cellar/checkpoints.json could not be read (${why}). ` +
+		'Cellar has not changed that file or any stored outputs, and checkpoints are off for this workspace until it can be read. ' +
+		'Cellar moves this file into one history folder per notebook the first time it can read it. ' +
+		'Repair the file, or move it aside to start a new history. The stored outputs in .cellar/checkpoints/ are kept.';
+	const summary = `the checkpoint index .cellar/checkpoints.json could not be read (${why}); repair it or move it aside`;
+	splitFailure = { sig, message, summary, at: Date.now(), retryAfterMs: null };
+	throw new CheckpointIndexUnreadableError(message, summary);
+}
+
+/** The split itself failed: refuse every call, and try again later or once the file changes. */
+function failSplit(sig: string, why: string): never {
+	const message =
+		`The checkpoint history in .cellar/checkpoints.json could not be moved into one history folder per notebook (${why}). ` +
+		'Cellar has not changed that file or any stored outputs, and checkpoints are off for this workspace until the move succeeds. ' +
+		`Fix the cause, such as a full disk or the permissions on .cellar; Cellar tries again ${SPLIT_RETRY_MS / 60000} minutes after this failure, or as soon as the file changes.`;
+	const summary = `the checkpoint index .cellar/checkpoints.json could not be moved into one folder per notebook (${why})`;
+	splitFailure = { sig, message, summary, at: Date.now(), retryAfterMs: SPLIT_RETRY_MS };
+	throw new CheckpointIndexUnreadableError(message, summary);
 }
 
 /** Metadata view of a checkpoint (everything but the heavy `cells` payload). */
@@ -476,9 +1020,7 @@ function metaOf(cp: Checkpoint): CheckpointMeta {
 
 /** Checkpoints for a notebook, newest first, metadata only. */
 export function listCheckpoints(nb?: string | null): CheckpointMeta[] {
-	const store = ensureLoaded();
-	const list = store[keyFor(nb)] ?? [];
-	return list.map(metaOf).reverse();
+	return ensureHistory(keyFor(nb)).list.map(metaOf).reverse();
 }
 
 /**
@@ -517,8 +1059,7 @@ export function createCheckpoint(
 		retention?: OutputRetention;
 	} = {}
 ): CheckpointMeta {
-	const store = ensureLoaded();
-	const key = keyFor(nb);
+	const h = ensureHistory(keyFor(nb));
 	const live = listCells(nb);
 	// The two halves are cloned SEPARATELY and never held at once: sources + metadata
 	// are cloned into the index entry (metadata is the only mutable part - id,
@@ -528,7 +1069,7 @@ export function createCheckpoint(
 	// of a multi-megabyte output set in memory to write one.
 	//
 	// Runtime metadata (lastRun/editedAt/importBindings) rides along - it lives only in
-	// this ephemeral `.cellar` file, never the `.ipynb`, and restoring it keeps
+	// the ephemeral `.cellar` history, never the `.ipynb`, and restoring it keeps
 	// run-status AND staleness honest (the kernel-session epoch check still gates
 	// ran_this_session; the import-change stamps still scope an imports-cell edit).
 	const cells: CellView[] = live.map((c) => ({
@@ -546,11 +1087,10 @@ export function createCheckpoint(
 		cellCount: cells.length,
 		cells
 	};
-	storeOutputs(cp, live, retention === 'capped' ? MAX_SNAPSHOT_BYTES : Infinity);
+	storeOutputs(h, cp, live, retention === 'capped' ? MAX_SNAPSHOT_BYTES : Infinity);
 	// Decided BEFORE anything is committed - see `abandonIfOutputsLost` above.
 	if (abandonIfOutputsLost && cp.outputsTruncated) return metaOf(cp);
-	const keyExisted = key in store;
-	const list = store[key] ?? (store[key] = []);
+	const list = h.list;
 	list.push(cp);
 	// A sidecar on disk that the index does not yet REFERENCE is a file
 	// `sweepOrphanOutputs` deletes on the next start - so between the synchronous
@@ -558,11 +1098,11 @@ export function createCheckpoint(
 	// SIGKILL makes a destruction durable and its undo record not merely lost but
 	// actively erased. Flushing the index synchronously closes it, and only a
 	// `guaranteed` snapshot has such a window: nothing else is racing a destruction it
-	// is the undo record for, so nothing else pays a synchronous whole-file index
-	// write on the highest-frequency action there is. Where it does run it is
-	// proportionate - this path has just done a synchronous whole-file write of the
-	// outputs themselves - and a checkpoint that stored NO sidecar has nothing a sweep
-	// could delete.
+	// is the undo record for, so nothing else pays a synchronous index write on the
+	// highest-frequency action there is. Where it does run it is proportionate - it
+	// writes this one notebook's index, and this path has just done a synchronous
+	// whole-file write of the outputs themselves - and a checkpoint that stored NO
+	// sidecar has nothing a sweep could delete.
 	//
 	// The flush sits BEFORE eviction on purpose. Its failure is a reason to ABANDON
 	// (an entry that never reaches disk is an undo record the next start's sweep
@@ -571,18 +1111,14 @@ export function createCheckpoint(
 	// `rmSync`s an older snapshot's sidecar, which no rollback can put back. So the
 	// durable-reference question is settled while the push is still the only change
 	// made.
-	scheduleWrite();
-	if (retention === 'guaranteed' && cp.outputsStored && !flush()) {
-		scheduleWrite(); // a failed flush cleared the timer; keep the retry armed
+	markDirty(h);
+	if (retention === 'guaranteed' && cp.outputsStored && !writeHistory(h)) {
 		if (abandonIfOutputsLost) {
 			list.pop();
-			if (!keyExisted) delete store[key];
 			// Nothing references this sidecar now, so remove it rather than leave the
-			// once-per-process sweep to find it - the same cleanup a failed sidecar
-			// write does for its own partial file.
-			try {
-				rmSync(outputsPath(cp.id), { force: true });
-			} catch {}
+			// sweep to find it - the same cleanup a failed sidecar write does for its own
+			// partial file.
+			removeSidecar(h, cp.id);
 			cp.outputsStored = false;
 			cp.outputsTruncated = true;
 			cp.outputsError = 'the checkpoint index could not be written, so nothing would reference the stored outputs';
@@ -598,14 +1134,10 @@ export function createCheckpoint(
 	// accumulate a file per checkpoint the index no longer knows about.
 	while (list.length > MAX_PER_NOTEBOOK) {
 		const gone = list.shift();
-		if (gone?.outputsStored) {
-			try {
-				rmSync(outputsPath(gone.id), { force: true });
-			} catch {}
-		}
+		if (gone?.outputsStored) removeSidecar(h, gone.id);
 	}
-	enforceOutputBudget(store, cp.id);
-	scheduleWrite();
+	enforceOutputBudget(cp.id);
+	markDirty(h);
 	publishGlobal({ type: 'checkpoints:changed', nb: resolveNotebookPath(nb) });
 	return metaOf(cp);
 }
@@ -623,7 +1155,7 @@ export function createCheckpoint(
  * `live` is the live document's cell views, so the outputs are serialized without a
  * second copy; the resulting string is the sidecar's exact bytes.
  */
-function storeOutputs(cp: Checkpoint, live: CellView[], maxBytes: number): void {
+function storeOutputs(h: History, cp: Checkpoint, live: CellView[], maxBytes: number): void {
 	if (!live.some((c) => c.outputs?.length)) return;
 	try {
 		const json = JSON.stringify(live.map((c) => c.outputs ?? []));
@@ -633,8 +1165,7 @@ function storeOutputs(cp: Checkpoint, live: CellView[], maxBytes: number): void 
 			cp.outputsError = `the outputs are larger than this checkpoint tier's ${maxBytes}-byte per-snapshot cap`;
 			return;
 		}
-		mkdirSync(outputsDir(), { recursive: true });
-		writeFileSync(outputsPath(cp.id), json);
+		writeSidecar(h, cp.id, json);
 		cp.outputsStored = true;
 		cp.outputBytes = Buffer.byteLength(json);
 	} catch (e) {
@@ -644,12 +1175,10 @@ function storeOutputs(cp: Checkpoint, live: CellView[], maxBytes: number): void 
 		//
 		// A failed `writeFileSync` can leave a PARTIAL file behind (ENOSPC truncates
 		// mid-write), and this entry will never claim to own it, so nothing but the
-		// once-per-process orphan sweep would ever remove it. Delete it here instead:
+		// orphan sweep on the next load would ever remove it. Delete it here instead:
 		// the entry may also be ABANDONED outright above, in which case there is no
 		// entry left to attribute the file to at all.
-		try {
-			rmSync(outputsPath(cp.id), { force: true });
-		} catch {}
+		removeSidecar(h, cp.id);
 		cp.outputsStored = false;
 		cp.outputsTruncated = true;
 		cp.outputsError = outputsErrorText(e);
@@ -664,25 +1193,25 @@ function storeOutputs(cp: Checkpoint, live: CellView[], maxBytes: number): void 
  * panel and every later read stop claiming outputs that are gone) and the sources
  * are still returned - restoring them beats refusing the restore outright.
  */
-function snapshotCells(cp: Checkpoint): CellView[] {
+function snapshotCells(h: History, cp: Checkpoint): CellView[] {
 	if (!cp.outputsStored) return cp.cells;
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(readFileSync(outputsPath(cp.id), 'utf8'));
+		parsed = JSON.parse(readFileSync(outputsPath(h, cp.id), 'utf8'));
 	} catch (e) {
-		return withoutOutputs(cp, outputsErrorText(e));
+		return withoutOutputs(h, cp, outputsErrorText(e));
 	}
 	// The payload is POSITIONAL - one outputs array per cell, in the snapshot's own
 	// order - so a length mismatch means it does not belong to these cells and must
 	// not be zipped onto them.
-	if (!Array.isArray(parsed) || parsed.length !== cp.cells.length) return withoutOutputs(cp, 'unexpected shape');
+	if (!Array.isArray(parsed) || parsed.length !== cp.cells.length) return withoutOutputs(h, cp, 'unexpected shape');
 	return cp.cells.map((c, i) => ({ ...c, outputs: (parsed[i] ?? []) as CellView['outputs'] }));
 }
 
 /** Record that a sidecar is unusable and fall back to the snapshot's sources. */
-function withoutOutputs(cp: Checkpoint, why: string): CellView[] {
-	shedOutputs(cp, `the stored outputs could not be read (${why})`);
-	scheduleWrite();
+function withoutOutputs(h: History, cp: Checkpoint, why: string): CellView[] {
+	shedOutputs(h, cp, `the stored outputs could not be read (${why})`);
+	markDirty(h);
 	return cp.cells;
 }
 
@@ -777,16 +1306,17 @@ export function checkpointBeforeDestructiveAgentAction(
 			label: defaultLabel('agent'),
 			cellCount: listCells(nb).length,
 			outputsTruncated: true,
-			outputsError: 'the checkpoint index .cellar/checkpoints.json could not be read',
+			outputsError: e.summary,
 			notTaken: true
 		};
 	}
 }
 
-/** Find a stored checkpoint (with its cells) by id, or null. */
-function findCheckpoint(key: string, id: string): Checkpoint | null {
-	const store = ensureLoaded();
-	return (store[key] ?? []).find((c) => c.id === id) ?? null;
+/** Find a stored checkpoint (with its cells) by id, with the history that holds it, or null. */
+function findCheckpoint(key: string, id: string): { h: History; cp: Checkpoint } | null {
+	const h = ensureHistory(key);
+	const cp = h.list.find((c) => c.id === id);
+	return cp ? { h, cp } : null;
 }
 
 /**
@@ -796,14 +1326,14 @@ function findCheckpoint(key: string, id: string): Checkpoint | null {
  * snapshotted first (trigger `restore`), so a restore is itself undoable.
  */
 export function restoreCheckpoint(nb: string | null | undefined, id: string, originId?: string | null): RestoreResult {
-	const key = keyFor(nb);
-	const cp = findCheckpoint(key, id);
-	if (!cp) return { ok: false, error: 'not_found' };
+	const found = findCheckpoint(keyFor(nb), id);
+	if (!found) return { ok: false, error: 'not_found' };
+	const { h, cp } = found;
 	// Read the sidecar FIRST. The pre-restore snapshot below runs the store-wide
 	// budget pass, which sheds the OLDEST sidecars and spares only the snapshot it
 	// just took - so `cp`, being older, is exactly what a tight budget would shed out
 	// from under this restore.
-	const cells = snapshotCells(cp);
+	const cells = snapshotCells(h, cp);
 	// Read the meta HERE - after `snapshotCells`, which flags the entry when the
 	// sidecar could not be read, and BEFORE the pre-restore snapshot below, whose
 	// budget pass may shed this checkpoint's (already-read) sidecar. Either side of
@@ -822,16 +1352,20 @@ export function restoreCheckpoint(nb: string | null | undefined, id: string, ori
  * has not acted (so there is nothing to undo).
  */
 export function undoLastAgentAction(nb: string | null | undefined, originId?: string | null): RestoreResult {
-	const store = ensureLoaded();
-	const list = store[keyFor(nb)] ?? [];
+	const list = ensureHistory(keyFor(nb)).list;
 	for (let i = list.length - 1; i >= 0; i--) {
 		if (list[i].trigger === 'agent') return restoreCheckpoint(nb, list[i].id, originId);
 	}
 	return { ok: false, error: 'no_agent_checkpoint' };
 }
 
+/** Mark a notebook's index as needing a write, and arm the debounced write. */
+function markDirty(h: History): void {
+	h.dirty = true;
+	scheduleWrite();
+}
+
 function scheduleWrite(): void {
-	dirty = true;
 	installExitHook();
 	if (writeTimer) return;
 	writeTimer = setTimeout(flush, WRITE_DEBOUNCE_MS);
@@ -839,34 +1373,54 @@ function scheduleWrite(): void {
 }
 
 /**
- * Write the index now. Returns whether the store is on disk - true when the write
- * succeeded, and true when there was nothing pending.
+ * Write one notebook's index now. Returns whether it is on disk - true when the
+ * write succeeded, and true when there was nothing pending.
  *
  * `dirty` is cleared only AFTER a successful write. Cleared before it, as this used
  * to, a FAILED write was indistinguishable from a successful one: the exit hook's own
  * `flush` then returned early and the entry never reached disk by any route. The
  * verdict is returned because the `guaranteed` path acts on it - there an index entry
- * that never lands is an undo record the next start's orphan sweep deletes - while
+ * that never lands is an undo record the next load's orphan sweep deletes - while
  * the ordinary debounced path still swallows the failure, as it always has, because
  * that path destroys nothing.
+ */
+function writeHistory(h: History): boolean {
+	if (!h.dirty) return true;
+	try {
+		const p = indexPathOf(h);
+		// A history that never held an entry (its only one was abandoned) has nothing to record.
+		if (h.list.length === 0 && !existsSync(p)) {
+			h.dirty = false;
+			return true;
+		}
+		mkdirSync(h.dir, { recursive: true });
+		// Atomic: a kill mid-write leaves the previous index whole, never a truncated
+		// file the next load cannot read.
+		atomicWriteFileSync(p, serializeIndex(h.key, h.list));
+	} catch {
+		return false;
+	}
+	h.dirty = false;
+	return true;
+}
+
+/**
+ * Write every notebook index that has changed, then let go of clean histories past
+ * `MAX_LOADED_HISTORIES`, least recently used first. A history with a pending or
+ * failed write is never dropped. Returns whether every write succeeded.
  */
 function flush(): boolean {
 	if (writeTimer) {
 		clearTimeout(writeTimer);
 		writeTimer = null;
 	}
-	if (!dirty || cache === null) return true;
-	try {
-		const p = storePath();
-		mkdirSync(dirname(p), { recursive: true });
-		// Atomic: a kill mid-write leaves the previous index whole, never a truncated
-		// file the next start cannot read.
-		atomicWriteFileSync(p, JSON.stringify(cache, null, 2) + '\n');
-	} catch {
-		return false;
+	let ok = true;
+	for (const h of histories.values()) if (!writeHistory(h)) ok = false;
+	for (const [key, h] of histories) {
+		if (histories.size <= MAX_LOADED_HISTORIES) break;
+		if (!h.dirty) histories.delete(key);
 	}
-	dirty = false;
-	return true;
+	return ok;
 }
 
 function installExitHook(): void {

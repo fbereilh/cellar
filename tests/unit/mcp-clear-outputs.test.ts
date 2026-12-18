@@ -131,13 +131,13 @@ const chmodBlocksWrites = (() => {
 })();
 
 /**
- * Run `fn` with the checkpoint sidecar directory unwritable - what a full disk or an
- * unwritable `.cellar/` looks like from here. The first checkpoint is forced so the
- * directory exists to be locked.
+ * Run `fn` with the notebook's checkpoint sidecar directory unwritable - what a full
+ * disk or an unwritable `.cellar/` looks like from here. The first checkpoint is
+ * forced so the directory exists to be locked.
  */
 function withUnwritableSidecars<T>(target: string, fn: () => T): T {
 	cpmod.createCheckpoint(target, { trigger: 'manual' });
-	const dir = join(WS, '.cellar', 'checkpoints');
+	const dir = cpmod.checkpointHistoryPaths(target).outputs;
 	chmodSync(dir, 0o500);
 	try {
 		return fn();
@@ -518,7 +518,7 @@ describe('the pre-clear checkpoint really can give the outputs back', () => {
 
 		// Sidecar writes now fail; the directory already exists (every checkpoint above
 		// stored one), so this is exactly the full-disk / unwritable-.cellar shape.
-		const dir = join(WS, '.cellar', 'checkpoints');
+		const dir = cpmod.checkpointHistoryPaths(target).outputs;
 		chmodSync(dir, 0o500);
 		try {
 			expect(svc.clearOutputs([id], target)).toMatchObject({ ok: false, refused: 'outputs_unrecoverable' });
@@ -767,7 +767,7 @@ describe('the destructive surface as an AGENT receives it, over the shipped regi
 	/** `withUnwritableSidecars`, for a call that has to be awaited. */
 	async function unwritable<T>(target: string, fn: () => Promise<T>): Promise<T> {
 		cpmod.createCheckpoint(target, { trigger: 'manual' });
-		const dir = join(WS, '.cellar', 'checkpoints');
+		const dir = cpmod.checkpointHistoryPaths(target).outputs;
 		chmodSync(dir, 0o500);
 		try {
 			return await fn();
@@ -867,11 +867,16 @@ describe('delete_cells answers the tier\'s TWO questions separately', () => {
 		return { target, tailId: tail.id };
 	}
 
-	// Tolerates an absent directory so this block does not depend on an earlier test
-	// having minted the first sidecar.
+	// Every sidecar in the workspace, across every notebook's history folder. Tolerates
+	// an absent directory so this block does not depend on an earlier test having
+	// minted the first sidecar.
 	const sidecarCount = () => {
-		const dir = join(WS, '.cellar', 'checkpoints');
-		return existsSync(dir) ? readdirSync(dir).length : 0;
+		const root = join(WS, '.cellar', 'checkpoints');
+		if (!existsSync(root)) return 0;
+		return readdirSync(root).reduce((n, slug) => {
+			const dir = join(root, slug, 'outputs');
+			return n + (existsSync(dir) ? readdirSync(dir).length : 0);
+		}, 0);
 	};
 	const agentSnapshots = (target: string) => cpmod.listCheckpoints(target).filter((c) => c.trigger === 'agent');
 
@@ -931,13 +936,13 @@ describe('an index write that never lands is treated as an unrecoverable checkpo
 	 * invisibly at the one moment durability matters.
 	 */
 	function withUnwritableIndex<T>(target: string, fn: () => T): T {
-		// Force the sidecar directory into existence and leave it WRITABLE: the point
-		// is that the outputs land and only the reference to them does not. The index
-		// is written to a temp file in `.cellar/` and renamed over the old one, so a
-		// read-only index file would still be replaced: lock `.cellar/` itself.
+		// Force the notebook's sidecar directory into existence and leave it WRITABLE:
+		// the point is that the outputs land and only the reference to them does not.
+		// The index is written to a temp file in the notebook's history folder and
+		// renamed over the old one, so a read-only index file would still be replaced:
+		// lock that folder itself. Its `outputs/` folder keeps its own permissions.
 		cpmod.createCheckpoint(target, { trigger: 'manual' });
-		const dir = join(WS, '.cellar');
-		writeFileSync(join(dir, 'checkpoints.json'), '{}');
+		const dir = cpmod.checkpointHistoryPaths(target).dir;
 		chmodSync(dir, 0o500);
 		try {
 			return fn();
@@ -954,7 +959,7 @@ describe('an index write that never lands is treated as an unrecoverable checkpo
 			nbmod.setOutputs(c.id, out('keep me\n'), target);
 		}
 		withUnwritableIndex(target, () => {
-			const sidecarsBefore = readdirSync(join(WS, '.cellar', 'checkpoints')).length;
+			const sidecarsBefore = readdirSync(cpmod.checkpointHistoryPaths(target).outputs).length;
 			const agentsBefore = cpmod.listCheckpoints(target).filter((c) => c.trigger === 'agent').length;
 
 			const r = svc.clearOutputs(undefined, target);
@@ -966,7 +971,7 @@ describe('an index write that never lands is treated as an unrecoverable checkpo
 			// snapshot had already written is gone rather than left for the sweep.
 			expect(withOutputs(target)).toEqual([1, 2]);
 			expect(cpmod.listCheckpoints(target).filter((c) => c.trigger === 'agent')).toHaveLength(agentsBefore);
-			expect(readdirSync(join(WS, '.cellar', 'checkpoints')).length).toBe(sidecarsBefore);
+			expect(readdirSync(cpmod.checkpointHistoryPaths(target).outputs).length).toBe(sidecarsBefore);
 		});
 	});
 
