@@ -211,6 +211,8 @@ export interface CheckpointMeta {
 	outputsTruncated: boolean;
 	/** Why the outputs are missing; present only alongside `outputsTruncated`. */
 	outputsError?: string;
+	/** Set when no checkpoint was entered at all, so undo restores nothing of this action. */
+	notTaken?: true;
 }
 
 /** The outcome of a restore / undo. */
@@ -262,12 +264,6 @@ let cache: Record<string, Checkpoint[]> | null = null;
  * every call.
  */
 let unreadable: { sig: string; message: string } | null = null;
-/**
- * Whether this process has ever met an unreadable index. Once it has, the orphan
- * sweep never runs in this process: a user who moved the broken index aside may
- * still want the sidecars it references.
- */
-let sawUnreadable = false;
 let writeTimer: ReturnType<typeof setTimeout> | null = null;
 let dirty = false;
 let exitHookInstalled = false;
@@ -345,12 +341,12 @@ function enforceOutputBudget(store: Record<string, Checkpoint[]>, keepId: string
 
 /**
  * Delete sidecars no checkpoint refers to any more — a partial write this process
- * could not clean up, a crash mid-write, or a hand-deleted `checkpoints.json`. Runs
+ * could not clean up, or a crash mid-write. Runs
  * once, from the single `ensureLoaded` miss, so it costs one readdir per process.
  *
- * It runs ONLY over an index that was really read, or one that is really absent.
- * An index that exists but could not be read is never swept against: every sidecar
- * would look like an orphan and the whole history would go with one bad read.
+ * It runs ONLY over an index that was really read. A missing index, or one that
+ * exists but could not be read, is never swept against: every sidecar would look
+ * like an orphan and the whole history would go with one bad read or one move.
  *
  * It deliberately does NOT need to cover "the sidecar landed but the index write was
  * still debounced" ON THE DESTRUCTIVE TIER: `createCheckpoint` flushes the index
@@ -418,9 +414,10 @@ function refuseUnreadable(p: string, why: string): never {
 	const message =
 		`The checkpoint history in .cellar/checkpoints.json could not be read (${why}). ` +
 		'Cellar has not changed that file or any stored outputs, and checkpoints are off for this workspace until it can be read. ' +
-		'Repair the file, or move it aside to start a new history.';
+		'Repair the file, or move it aside to start a new history. ' +
+		'The stored outputs in .cellar/checkpoints/ are kept while no history file exists; ' +
+		'the first start that reads a new history file deletes the ones it does not reference.';
 	unreadable = { sig: fileSignature(p), message };
-	sawUnreadable = true;
 	throw new CheckpointIndexUnreadableError(message);
 }
 
@@ -428,7 +425,9 @@ function refuseUnreadable(p: string, why: string): never {
  * Load the store once. A MISSING file is an empty store. A file that exists but
  * cannot be read or parsed, or is not the store's shape, throws
  * `CheckpointIndexUnreadableError`: the cache stays unloaded, so nothing can be
- * written over the file, and the orphan sweep does not run.
+ * written over the file, and the orphan sweep does not run. The sweep also skips a
+ * missing index: with no index there is nothing to tell an orphan from a sidecar of
+ * an index that was moved aside.
  */
 function ensureLoaded(): Record<string, Checkpoint[]> {
 	if (cache !== null) return cache;
@@ -458,7 +457,7 @@ function ensureLoaded(): Record<string, Checkpoint[]> {
 	}
 	cache = store;
 	unreadable = null;
-	if (!sawUnreadable) sweepOrphanOutputs(cache);
+	if (text !== null) sweepOrphanOutputs(cache);
 	return cache;
 }
 
@@ -769,9 +768,8 @@ export function checkpointBeforeDestructiveAgentAction(
 		return createCheckpoint(nb, { trigger: 'agent', abandonIfOutputsLost, retention });
 	} catch (e) {
 		if (!(e instanceof CheckpointIndexUnreadableError)) throw e;
-		// No snapshot could be entered, so report it the way a snapshot that could not
-		// store its outputs is reported: never committed, flagged, with the cause. The
-		// destructive tools then refuse before destroying anything.
+		// No snapshot could be entered: flagged `notTaken` so the destructive tools
+		// refuse before destroying anything, and say undo restores nothing of the call.
 		return {
 			id: randomUUID(),
 			at: Date.now(),
@@ -779,7 +777,8 @@ export function checkpointBeforeDestructiveAgentAction(
 			label: defaultLabel('agent'),
 			cellCount: listCells(nb).length,
 			outputsTruncated: true,
-			outputsError: 'the checkpoint index .cellar/checkpoints.json could not be read'
+			outputsError: 'the checkpoint index .cellar/checkpoints.json could not be read',
+			notTaken: true
 		};
 	}
 }

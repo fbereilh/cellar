@@ -88,7 +88,6 @@ import type { ImageBlocks, ImageBlockPayload, ImageOutputRef, OmittedImage } fro
 import {
 	autoCheckpointBeforeAgentAction,
 	checkpointBeforeDestructiveAgentAction,
-	checkpointIndexUnreadable,
 	createCheckpoint,
 	type CheckpointMeta
 } from '../checkpoints';
@@ -1697,14 +1696,18 @@ function destructiveCheckpoint(
 		retention: 'guaranteed',
 		abandonIfOutputsLost: !allowUnrecoverable
 	});
-	if (cp.outputsTruncated && !allowUnrecoverable) {
-		const fix = checkpointIndexUnreadable()
-			? "Repair the workspace's .cellar/checkpoints.json or move it aside"
-			: "Free space or fix permissions on the workspace's .cellar directory";
+	if (cp.notTaken && !allowUnrecoverable) {
 		return {
 			ok: false,
 			refused: 'outputs_unrecoverable',
-			reason: `nothing was changed: the pre-action checkpoint could not store this notebook's outputs (${cp.outputsError ?? 'unknown error'}), so undo could not bring them back. ${fix}, then retry - or pass allow_unrecoverable:true to destroy them knowingly.`
+			reason: `nothing was changed: no pre-action checkpoint could be taken (${cp.outputsError ?? 'unknown error'}), so undo could not restore anything this call changes. Repair the workspace's .cellar/checkpoints.json or move it aside, then retry - or pass allow_unrecoverable:true to proceed knowingly.`
+		};
+	}
+	if (cp.outputsTruncated && !allowUnrecoverable) {
+		return {
+			ok: false,
+			refused: 'outputs_unrecoverable',
+			reason: `nothing was changed: the pre-action checkpoint could not store this notebook's outputs (${cp.outputsError ?? 'unknown error'}), so undo could not bring them back. Free space or fix permissions on the workspace's .cellar directory, then retry - or pass allow_unrecoverable:true to destroy them knowingly.`
 		};
 	}
 	return { cp };
@@ -1923,6 +1926,14 @@ export function clearOutputs(
  * saying it and the other three staying silent about the same loss.
  */
 function undoWarning(cp: CheckpointMeta) {
+	if (cp.notTaken) {
+		return {
+			undo: {
+				outputs_recoverable: false as const,
+				reason: `no pre-action checkpoint could be taken (${cp.outputsError ?? 'unknown error'}) and allow_unrecoverable was set, so undo cannot restore anything this call changed`
+			}
+		};
+	}
 	if (!cp.outputsTruncated) return {};
 	return {
 		undo: {

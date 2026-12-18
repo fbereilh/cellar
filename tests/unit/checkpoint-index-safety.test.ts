@@ -144,10 +144,37 @@ describe('an unreadable checkpoint index', () => {
 		const r = svc.clearOutputs([cellId], target, { allowUnrecoverable: false });
 		expect(r).toMatchObject({ ok: false, refused: 'outputs_unrecoverable' });
 		expect((r as { reason: string }).reason).toMatch(/checkpoints\.json could not be read/);
+		expect((r as { reason: string }).reason).toMatch(/no pre-action checkpoint could be taken/);
 		expect((r as { reason: string }).reason).toMatch(/move it aside/);
 		expect(nb.getCell(cellId, target)?.outputs).toHaveLength(1);
 		await waitForFlush();
 		expect(readFileSync(indexPath(ws), 'utf8')).toBe(cut);
+	});
+
+	it('tells a waiving caller that no checkpoint was taken, not only that outputs were lost', async () => {
+		const { ws, target, cellId } = await workspaceWithHistory();
+		truncateIndex(ws);
+		const { svc, nb } = await load(ws);
+		const r = svc.removeCells([cellId], target, { allowUnrecoverable: true });
+		expect(r).toMatchObject({ ok: true, undo: { outputs_recoverable: false } });
+		expect((r as { undo: { reason: string } }).undo.reason).toMatch(/no pre-action checkpoint could be taken/);
+		expect((r as { undo: { reason: string } }).undo.reason).toMatch(/cannot restore anything this call changed/);
+		expect(nb.getCell(cellId, target)).toBeFalsy();
+		await waitForFlush();
+	});
+
+	it('keeps every sidecar across a restart after the broken index is moved aside', async () => {
+		const { ws, target } = await workspaceWithHistory();
+		truncateIndex(ws);
+		const kept = sidecars(ws);
+		const first = await load(ws);
+		expect(() => first.cp.listCheckpoints(target)).toThrow(first.cp.CheckpointIndexUnreadableError);
+		renameSync(indexPath(ws), indexPath(ws) + '.broken');
+
+		// A new process on the same workspace, with no index file on disk.
+		const { cp } = await load(ws);
+		expect(cp.listCheckpoints(target)).toEqual([]);
+		expect(sidecars(ws)).toEqual(kept);
 	});
 
 	it('starts a new history once the file is moved aside, without sweeping the old sidecars', async () => {
