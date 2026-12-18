@@ -6,8 +6,9 @@
  *   1. resolve the project's Python venv (reuse `.venv`, or create one via uv),
  *      ensuring `ipykernel` is present there;
  *   2. ensure Cellar's private Jupyter host env (`~/.cellar/host-venv`);
- *   3. write a per-run `python3` kernelspec pointing at the project python and
- *      start the headless Jupyter sidecar (host env) with JUPYTER_PATH → it;
+ *   3. write a per-run `python3` kernelspec pointing at the project python into
+ *      `~/.cellar/jupyter/<launcher pid>` and start the headless Jupyter sidecar
+ *      (host env) with JUPYTER_PATH → it;
  *   4. start the SvelteKit server pointed at that sidecar, scoped to the folder;
  *   5. open the browser to the notebook UI.
  *
@@ -94,8 +95,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
-import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, rmSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import {
@@ -150,7 +150,8 @@ import {
 	killPid,
 	processStartTime,
 	scanUntrackedCellarProcesses,
-	isIsolatedEnv
+	isIsolatedEnv,
+	instanceJupyterDir
 } from '../src/lib/server/instances.js';
 import { CONFIRM_PHRASE, planCleanup, resolveCallerWorkspace, workspaceKey } from '../src/lib/server/cleanup-plan.js';
 import { findOrphanChatRuns, pruneDeadChatRuns, reapOrphanChatRuns } from '../src/lib/server/chat-run-registry.js';
@@ -1539,8 +1540,15 @@ async function main() {
 	if (host.created) console.log('[cellar] host env created.');
 	const hostPython = venvPython(host.hostVenv);
 
-	// 3) Per-run python3 kernelspec pointing at the project interpreter.
-	jupyterDir = mkdtempSync(join(tmpdir(), 'cellar-jup-'));
+	// 3) Per-run python3 kernelspec pointing at the project interpreter, in this
+	//    instance's own folder under ~/.cellar. Not the OS temp dir: macOS's daily
+	//    temp cleanup deleted kernel.json from there after about a week, and every
+	//    kernel start then failed. cleanup() removes the folder on shutdown, and a
+	//    folder left by a killed launcher is removed by pruneDeadInstances. A folder
+	//    already at this path belonged to a dead launcher that had our pid, so it is
+	//    cleared rather than inherited.
+	jupyterDir = instanceJupyterDir(process.pid);
+	rmSync(jupyterDir, { recursive: true, force: true });
 	const kernelDir = join(jupyterDir, 'kernels', 'python3');
 	writeKernelspec(kernelDir, projectPython);
 	console.log(`[cellar] kernel bound to: ${projectPython}`);
@@ -1661,7 +1669,7 @@ async function main() {
 		// walks resolve in the user's project rather than Cellar's install dir. A
 		// notebook that DOES declare a code root sends it as `path`, which
 		// jupyter_server resolves under this same root_dir. All args/env here are
-		// absolute paths (host python, JUPYTER_PATH temp dir), so they still resolve.
+		// absolute paths (host python, JUPYTER_PATH dir), so they still resolve.
 		{ cwd: WORKSPACE, env: sidecarEnv, stdio: ['ignore', 'inherit', 'inherit'] }
 	);
 	children.push(jupyter);

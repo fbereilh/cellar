@@ -9,7 +9,8 @@
  * rebinds the kernel (kernel.js `rebindKernel`) so a fresh kernel launches the
  * new interpreter.
  */
-import { dirname, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import {
 	hasUv,
 	isValidVenv,
@@ -98,4 +99,24 @@ export async function bindVenv({ path, create = false }: BindVenvOptions): Promi
 	process.env.CELLAR_PROJECT_VENV = python;
 
 	return { python, created, installedIpykernel };
+}
+
+/**
+ * Rewrite the `python3` kernelspec when its `kernel.json` is missing, and say
+ * whether it did. Called right before every Python kernel start: the launcher
+ * writes the spec once, and a start whose spec has gone fails with "No such
+ * kernel named python3" until Cellar restarts. Jupyter re-reads its kernelspec
+ * folders on each start, so the rewrite is seen by the start that follows. It
+ * names the interpreter currently bound, the same one `bindVenv` last wrote.
+ * Without a launcher-provided folder or interpreter there is nothing to restore.
+ */
+export function ensurePythonKernelspec(env: NodeJS.ProcessEnv = process.env): boolean {
+	const dir = env.CELLAR_KERNELSPEC_DIR;
+	const python = env.CELLAR_PROJECT_VENV;
+	if (!dir || !python) return false;
+	const file = join(dir, 'kernel.json');
+	if (existsSync(file)) return false;
+	writeKernelspec(dir, python);
+	console.warn(`[cellar] kernel spec ${file} was missing; rewrote it for ${python}`);
+	return true;
 }

@@ -301,17 +301,77 @@ export async function reapInstance(e, { log = () => {}, reason = 'reap' } = {}) 
 	return { killedAny };
 }
 
-/** Remove registry files for fully-dead instances (launcher dead, app not up). */
+// ---- Per-instance Jupyter folder ---------------------------------------------
+//
+// Each instance's `python3` (and `rust`) kernelspec lives in a folder of its own,
+// handed to the sidecar as `JUPYTER_PATH`. It used to be a `mkdtemp` folder in
+// the OS temp dir, and macOS's daily temp cleanup deletes files there that have
+// gone unread for a few days: after about a week of uptime `kernel.json` was gone
+// and every kernel start failed with "No such kernel named python3". $HOME is
+// never swept, so the folder lives next to the registry, keyed the same way.
+
+/** Where every instance's Jupyter folder lives. */
+export function jupyterDirsRoot() {
+	return join(homedir(), '.cellar', 'jupyter');
+}
+
+/** The Jupyter folder (`JUPYTER_PATH`) of the instance whose launcher is `launcherPid`. */
+export function instanceJupyterDir(launcherPid = process.pid) {
+	return join(jupyterDirsRoot(), String(launcherPid));
+}
+
+/**
+ * Remove the Jupyter folders whose launcher is gone. A folder is removed only
+ * when its launcher pid is dead and no kept registry entry still names it, so a
+ * live instance's spec is never touched, whatever mode it runs in. A folder whose
+ * pid the OS has handed to an unrelated process stays until that process exits:
+ * a few hundred bytes kept is the safe side of the trade.
+ *
+ * @param {{ keep?: Set<number>, log?: (msg: string) => void }} [opts]
+ * @returns {string[]} the folders removed
+ */
+export function pruneDeadJupyterDirs({ keep = new Set(), log = () => {} } = {}) {
+	const root = jupyterDirsRoot();
+	let names;
+	try {
+		names = readdirSync(root);
+	} catch {
+		return [];
+	}
+	const removed = [];
+	for (const name of names) {
+		if (!/^\d+$/.test(name)) continue;
+		const pid = Number(name);
+		if (keep.has(pid) || pidAlive(pid)) continue;
+		const dir = join(root, name);
+		try {
+			rmSync(dir, { recursive: true, force: true });
+		} catch {
+			continue;
+		}
+		log(`[cellar] removed the kernel spec folder of dead instance launcher=${pid}`);
+		removed.push(dir);
+	}
+	return removed;
+}
+
+/**
+ * Remove registry files for fully-dead instances (launcher dead, app not up),
+ * then the Jupyter folders no live instance owns.
+ */
 export async function pruneDeadInstances({ log = () => {} } = {}) {
 	const pruned = [];
+	const kept = new Set();
 	for (const e of listInstances()) {
-		if (pidAlive(e.launcherPid)) continue;
-		if (pidAlive(e.appPid)) continue;
-		if (await appPortResponds(e.appPort)) continue;
+		if (pidAlive(e.launcherPid) || pidAlive(e.appPid) || (await appPortResponds(e.appPort))) {
+			kept.add(e.launcherPid);
+			continue;
+		}
 		unregisterInstance(e.launcherPid);
 		log(`[cellar] pruned dead registry entry launcher=${e.launcherPid} workspace=${e.workspace ?? '?'}`);
 		pruned.push(e);
 	}
+	pruneDeadJupyterDirs({ keep: kept, log });
 	return pruned;
 }
 
