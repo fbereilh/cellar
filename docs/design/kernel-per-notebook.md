@@ -19,7 +19,7 @@ The single-kernel constraint is **not** in the Jupyter sidecar. `jupyter_server`
 The launcher starts **one** headless `jupyter_server` per Cellar instance:
 
 - `main()` `bin/cellar.js:668-687` - `spawn(hostPython, ['-m','jupyter_server', …])` with `--ServerApp.root_dir=${WORKSPACE}` and `cwd: WORKSPACE`. One port (`jupyterPort`, `bin/cellar.js:630`).
-- `bin/cellar.js:621-625` - writes **one** kernelspec named `python3` into a temp `JUPYTER_PATH` dir (`writeKernelspec`, `venv.js:197-206`, `argv:[projectPython,'-m','ipykernel_launcher',…]`). One spec, bound to the one project interpreter.
+- `bin/cellar.js:621-625` - writes **one** kernelspec named `python3` into a per-instance `JUPYTER_PATH` dir (`~/.cellar/jupyter/<launcher pid>`) (`writeKernelspec`, `venv.js:197-206`, `argv:[projectPython,'-m','ipykernel_launcher',…]`). One spec, bound to the one project interpreter.
 - **cwd inheritance (`bin/cellar.js:680-686`):** because `kernel.ts` starts a kernel with `startNew({name:'python3'})` and passes **no notebook path**, the kernel inherits the sidecar's process cwd (`WORKSPACE`). Anchoring the sidecar at `WORKSPACE` is what makes `os.getcwd()` and relative reads resolve in the user's project. Every kernel this sidecar would start today gets the same `WORKSPACE` cwd.
 
 **Consequence for the migration:** the sidecar needs no structural change - it already hosts N kernels. The only sidecar-adjacent nuance is cwd (§3).
