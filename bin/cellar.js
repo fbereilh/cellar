@@ -155,6 +155,7 @@ import {
 import { CONFIRM_PHRASE, planCleanup, resolveCallerWorkspace, workspaceKey } from '../src/lib/server/cleanup-plan.js';
 import { findOrphanChatRuns, pruneDeadChatRuns, reapOrphanChatRuns } from '../src/lib/server/chat-run-registry.js';
 import { resolveWorkspacePorts } from '../src/lib/server/ports.js';
+import { kernelCullPolicy } from '../src/lib/server/kernel-cull.js';
 import { jupyterRuntimeDir, sidecarPortConflict, waitForHttp, waitForSidecarPort } from '../src/lib/server/jupyter-sidecar.js';
 import {
 	buildFreshness,
@@ -236,22 +237,19 @@ function hasFlag(...names) {
 }
 
 /**
- * Sidecar CLI args for idle-kernel culling (empty when disabled). Reads
- * CELLAR_KERNEL_IDLE_TIMEOUT (default 7200s / 2h; 0 or non-positive disables) and
- * CELLAR_KERNEL_CULL_INTERVAL (default min(300, timeout)). Logs the effective
- * policy so a stuck-alive kernel is diagnosable.
+ * Sidecar CLI args for idle-kernel culling (empty when disabled). The policy
+ * comes from `kernelCullPolicy` (CELLAR_KERNEL_IDLE_TIMEOUT, default 7200s / 2h,
+ * and CELLAR_KERNEL_CULL_INTERVAL, default min(300, timeout)), the same parser the
+ * app server uses to explain a cull in the notebook. Logs the effective policy so
+ * a stuck-alive kernel is diagnosable.
  */
 function cullingArgs() {
-	const raw = process.env.CELLAR_KERNEL_IDLE_TIMEOUT;
-	const timeout = raw == null || raw === '' ? 7200 : Number(raw);
-	if (!Number.isFinite(timeout) || timeout <= 0) {
+	const policy = kernelCullPolicy(process.env);
+	if (!policy) {
 		console.log('[cellar] idle-kernel culling: disabled');
 		return [];
 	}
-	const t = Math.floor(timeout);
-	const rawInterval = process.env.CELLAR_KERNEL_CULL_INTERVAL;
-	const intervalNum = rawInterval == null || rawInterval === '' ? Math.min(300, t) : Number(rawInterval);
-	const interval = Number.isFinite(intervalNum) && intervalNum > 0 ? Math.floor(intervalNum) : Math.min(300, t);
+	const { timeoutSeconds: t, intervalSeconds: interval } = policy;
 	console.log(`[cellar] idle-kernel culling: ${t}s idle, swept every ${interval}s`);
 	return [
 		`--MappingKernelManager.cull_idle_timeout=${t}`,

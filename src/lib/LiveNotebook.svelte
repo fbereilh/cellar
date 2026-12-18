@@ -58,6 +58,7 @@
 	import { splitInheritedCellar } from '$lib/splitCell';
 	import { inheritedCodeType, inheritedCodeTypeAfter } from '$lib/cellInherit';
 	import { agentConfigNotice, type WorkspaceRootOption } from '$lib/notebookRoot';
+	import { isKernelLoss, type KernelLoss } from '$lib/kernelLoss';
 	import { createSearchCache } from '$lib/search';
 	import type { SearchCache } from '$lib/search';
 	import { buildCellHighlights, type SearchHighlightState } from '$lib/searchHighlight';
@@ -407,6 +408,32 @@
 	// the server can see it), seeded on load and kept live by the same
 	// `notebook:export-derived` push as the three fields above.
 	let exportOrphanedModule = $state<string | null>(null);
+	// Why this notebook's kernel last lost its variables without being asked (an
+	// idle cull or a process death), as the server recorded it. Read on load and
+	// kept live by `kernel:loss`; the notice shows until someone dismisses it.
+	let kernelLoss = $state<KernelLoss | null>(null);
+
+	/** Dismiss the kernel-loss notice for every tab. The server echoes `kernel:loss`
+	 *  with `loss: null`; until then it is hidden here. If the server did not take
+	 *  the dismissal, the notice comes back and the notice line says so. */
+	async function dismissKernelLoss() {
+		const loss = kernelLoss;
+		if (!loss) return;
+		kernelLoss = null;
+		try {
+			const res = await fetch('/api/kernel/loss', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ path: canonicalId ?? path, at: loss.at })
+			});
+			if (res.ok) return;
+			const body = await res.json().catch(() => null);
+			throw new Error(body?.message ?? `HTTP ${res.status}`);
+		} catch (err) {
+			if (kernelLoss === null) kernelLoss = loss;
+			onNotice?.(`Could not dismiss the kernel notice: ${(err as Error)?.message ?? err}`);
+		}
+	}
 	// Each `#| export <module>` cell: the module another notebook owns that it goes
 	// into, or why it goes into none. Server-derived (it needs the workspace's other
 	// notebooks), seeded on load and kept live by the same push as the fields above.
@@ -1751,6 +1778,7 @@
 			exportHazards = body.notebook.exportHazards ?? []; // why the generated module would not import
 			exportOrphanedModule = body.notebook.exportOrphanedModule ?? null; // a generated module this notebook stopped writing
 			exportOtherModules = body.notebook.exportOtherModules ?? []; // where each `#| export <module>` cell goes
+			kernelLoss = isKernelLoss(body.kernelLoss) ? body.kernelLoss : null; // why the kernel last lost its variables unasked
 			const early = canonicalId === null ? undefined : earlyExportDerived.get(canonicalId);
 			earlyExportDerived.clear();
 			if (early) applyStructuralEvent(early as unknown as StructuralEvent);
@@ -2222,6 +2250,13 @@
 			// snapshot separately). No optimistic local change, so no originId gate.
 			if (pe.type === 'kernel:shutdown') {
 				scheduleStaleness();
+				return;
+			}
+			// The kernel lost its variables without being asked (idle cull, process
+			// death), or a tab dismissed that notice (`loss: null`). Server state, so
+			// every tab mirrors it, the dismissing one included.
+			if (pe.type === 'kernel:loss') {
+				kernelLoss = isKernelLoss(pe.loss) ? pe.loss : null;
 				return;
 			}
 			// This notebook's kernel had its user variables wiped (kernel stays alive):
@@ -5384,6 +5419,8 @@
 			exportResolveError={exportResolveError}
 			exportHazards={exportHazards}
 			exportOrphanedModule={exportOrphanedModule}
+			{kernelLoss}
+			onDismissKernelLoss={dismissKernelLoss}
 			exportBaseBusy={exportBaseBusy}
 			onSetExportBase={setExportBaseValue}
 			root={root}

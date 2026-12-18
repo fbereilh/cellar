@@ -19,6 +19,7 @@
 	import type { CollapsedRecord } from '$lib/cellCollapse';
 	import type { ExtractedCodeBlock } from '$lib/codeBlockExtract';
 	import type { WorkspaceRootOption } from '$lib/notebookRoot';
+	import { kernelLossMessage, type KernelLoss } from '$lib/kernelLoss';
 	import { EXPORT_BASES, EXPORT_BASE_LABELS, exportImportWarning } from '$lib/exportTarget';
 	import { hazardSummaryClause, humanExportHazards, type ExportHazard } from '$lib/exportHazard';
 	import {
@@ -231,6 +232,11 @@
 		 *  old file stays - git-tracked in an nbdev repo, still importable, and no
 		 *  longer written. Named once for the notebook so the user can delete it. */
 		exportOrphanedModule?: string | null;
+		/** Why this notebook's kernel last lost its variables without being asked (an
+		 *  idle cull or a process death), else null. Shown until dismissed. */
+		kernelLoss?: KernelLoss | null;
+		/** Dismiss the kernel-loss notice in every tab. */
+		onDismissKernelLoss?: () => void;
 		/** True while a base re-expression is in flight (the base select is disabled). */
 		exportBaseBusy?: boolean;
 		/** Re-express the stored target under a new base (or record a pre-target choice). */
@@ -385,6 +391,8 @@
 		exportResolveError = null,
 		exportHazards = [],
 		exportOrphanedModule = null,
+		kernelLoss = null,
+		onDismissKernelLoss,
 		exportBaseBusy = false,
 		onSetExportBase,
 		notebookLanguage = 'python',
@@ -1608,6 +1616,32 @@
 						<span class="absolute right-1 top-1 h-2 w-2 rounded-full bg-warning" data-testid="notebook-settings-warning" aria-hidden="true"></span>
 					{/if}
 				</button>
+				</div>
+			{/if}
+			{#if kernelLoss}
+				<!-- Why the variables vanished, when the user did not ask for it: an idle
+				     cull or a kernel process death. Before this the cells only read "not
+				     run this session" and a cull looked like a crash. Inside the sticky
+				     bar, on its own row, so it stays in view at any scroll position until
+				     dismissed. Warning tint on the ICON, `base-content` copy (the
+				     GitNotebooks contrast rule). -->
+				<div
+					class="flex w-full basis-full items-center gap-2 rounded-box border border-warning/40 bg-warning/10 py-1 pr-1 pl-3 text-sm"
+					role="status"
+					data-testid="kernel-loss-notice"
+					data-kind={kernelLoss.kind}
+				>
+					<svg class="h-4 w-4 shrink-0 text-warning" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" /><path d="M12 9v4" /><path d="M12 17h.01" /></svg>
+					<span class="min-w-0 flex-1 text-base-content/80">{kernelLossMessage(kernelLoss)}</span>
+					<button
+						class="btn btn-ghost btn-xs btn-square"
+						onclick={() => onDismissKernelLoss?.()}
+						title="Dismiss"
+						aria-label="Dismiss kernel notice"
+						data-testid="kernel-loss-dismiss"
+					>
+						<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
+					</button>
 				</div>
 			{/if}
 		</div>

@@ -10,22 +10,25 @@
  *     and a per-notebook `kernel:shutdown` event is published;
  *   - shutdown-on-notebook-delete: `shutdownKernelsUnder` frees the kernel(s) of a
  *     deleted notebook / folder;
- *   - rebind fan-out: a venv change tears down every live kernel.
+ *   - rebind fan-out: a venv change tears down every live kernel;
+ *   - kernel-loss notices: a cull or an autorestart records WHY the notebook's
+ *     variables vanished and publishes `kernel:loss`, so the notebook can say so
+ *     instead of looking crashed.
  *
  * The whole Jupyter layer (`@jupyterlab/services`) is mocked: a stateful fake
  * KernelManager tracks a running-kernels set and exposes a `runningChanged` signal
  * so a cull can be simulated by dropping a kernel from the set and firing it.
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 const h = vi.hoisted(() => {
 	let seq = 0;
 	// The single fake manager instance kernel.ts creates, captured for the test to
 	// drive (simulate a server-side cull).
 	let mgr: {
-		models: Map<string, { id: string }>;
+		models: Map<string, { id: string; last_activity?: string }>;
 		runningCb: (() => void) | null;
-		running: () => IterableIterator<{ id: string }>;
+		running: () => IterableIterator<{ id: string; last_activity?: string }>;
 	} | null = null;
 
 	function makeFakeKernel(id: string) {
@@ -53,14 +56,16 @@ const h = vi.hoisted(() => {
 		setMgr: (m: NonNullable<typeof mgr>) => (mgr = m),
 		nextId: () => `kernel-${++seq}`,
 		activeNb: '/ws/a.ipynb',
-		published: [] as Array<Record<string, unknown>>
+		published: [] as Array<Record<string, unknown>>,
+		/** Every fake kernel the manager started, by id. */
+		kernelsById: new Map<string, ReturnType<typeof makeFakeKernel>>()
 	};
 });
 
 vi.mock('@jupyterlab/services', () => ({
 	KernelManager: class {
 		ready = Promise.resolve();
-		models = new Map<string, { id: string }>();
+		models = new Map<string, { id: string; last_activity?: string }>();
 		runningCb: (() => void) | null = null;
 		runningChanged = {
 			connect: (cb: () => void) => {
@@ -73,7 +78,9 @@ vi.mock('@jupyterlab/services', () => ({
 		startNew = async () => {
 			const id = h.nextId();
 			this.models.set(id, { id });
-			return h.makeFakeKernel(id);
+			const kernel = h.makeFakeKernel(id);
+			h.kernelsById.set(id, kernel);
+			return kernel;
 		};
 		dispose = vi.fn();
 		constructor() {
@@ -127,6 +134,7 @@ import {
 	shutdownKernelsUnder,
 	rebindKernel
 } from '../../src/lib/server/kernel';
+import { kernelLossFor } from '../../src/lib/server/kernel-loss';
 
 const A = '/ws/a.ipynb';
 const B = '/ws/b.ipynb';
@@ -232,5 +240,82 @@ describe('rebind fan-out (venv change)', () => {
 		expect(loadedNotebookPaths()).toEqual([]);
 		expect(currentSessionId(A)).toBeNull();
 		expect(currentSessionId(B)).toBeNull();
+	});
+});
+
+describe('kernel-loss notices', () => {
+	const C = '/ws/c.ipynb';
+	let prevTimeout: string | undefined;
+
+	beforeEach(() => {
+		prevTimeout = process.env.CELLAR_KERNEL_IDLE_TIMEOUT;
+		process.env.CELLAR_KERNEL_IDLE_TIMEOUT = '60';
+	});
+	afterEach(() => {
+		if (prevTimeout === undefined) delete process.env.CELLAR_KERNEL_IDLE_TIMEOUT;
+		else process.env.CELLAR_KERNEL_IDLE_TIMEOUT = prevTimeout;
+	});
+
+	/** Report a kernel's last activity through the manager's poll, as jupyter_server does. */
+	function pollActivity(kernelId: string, lastActivityMs: number) {
+		const mgr = h.getMgr()!;
+		mgr.models.set(kernelId, { id: kernelId, last_activity: new Date(lastActivityMs).toISOString() });
+		mgr.runningCb?.();
+	}
+
+	it('an idle cull records a `culled` loss with the configured timeout and publishes kernel:loss', async () => {
+		await execute(C, 'x=1', noop);
+		const id = getKernelInfo(C).id!;
+		pollActivity(id, Date.now() - 61_000); // idle past the 60 s timeout
+		h.published.length = 0;
+
+		cull(id);
+		await Promise.resolve();
+
+		const ev = h.published.find((e) => e.type === 'kernel:loss' && e.nb === C);
+		expect(ev?.loss).toMatchObject({ kind: 'culled', idleTimeoutSeconds: 60 });
+		expect(kernelLossFor(C)).toMatchObject({ kind: 'culled', idleTimeoutSeconds: 60 });
+	});
+
+	it('a kernel that vanishes while recently active is `gone`, never claimed as a cull', async () => {
+		await execute(C, 'x=1', noop);
+		const id = getKernelInfo(C).id!;
+		pollActivity(id, Date.now() - 5_000); // active 5 s ago, well inside the timeout
+		h.published.length = 0;
+
+		cull(id);
+		await Promise.resolve();
+
+		expect(kernelLossFor(C)?.kind).toBe('gone');
+		expect(h.published.some((e) => e.type === 'kernel:loss' && e.nb === C)).toBe(true);
+	});
+
+	it('with culling disabled a vanished kernel is `gone`', async () => {
+		process.env.CELLAR_KERNEL_IDLE_TIMEOUT = '0';
+		await execute(C, 'x=1', noop);
+		const id = getKernelInfo(C).id!;
+		pollActivity(id, Date.now() - 10 * 3600_000);
+		cull(id);
+		await Promise.resolve();
+		expect(kernelLossFor(C)?.kind).toBe('gone');
+	});
+
+	it('a jupyter autorestart records a `died` loss and publishes kernel:loss', async () => {
+		await execute(C, 'x=1', noop);
+		const kernel = h.kernelsById.get(getKernelInfo(C).id!)!;
+		const handler = kernel.statusChanged.connect.mock.calls.at(-1)![0] as (s: unknown, st: string) => void;
+		h.published.length = 0;
+
+		handler(kernel, 'autorestarting');
+
+		const ev = h.published.find((e) => e.type === 'kernel:loss' && e.nb === C);
+		expect(ev?.loss).toMatchObject({ kind: 'died' });
+		expect(kernelLossFor(C)?.kind).toBe('died');
+	});
+
+	it('deleting the notebook forgets its loss record', async () => {
+		expect(kernelLossFor(C)).not.toBeNull();
+		await shutdownKernelsUnder('c.ipynb');
+		expect(kernelLossFor(C)).toBeNull();
 	});
 });
