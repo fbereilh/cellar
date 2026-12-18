@@ -394,9 +394,8 @@ const seconds = (ms) => Math.max(1, Math.round(ms / 1000));
  * Tell the human why the bridge is exiting at startup, saying only what the
  * probe observed.
  *
- * "Not running" is said only when it was observed: no record, a dead process,
- * or a port that refused the connection. A live process whose port stayed
- * silent is a different fact. Cellar's app can block its own event loop for
+ * "Not running" is said only when it was observed: no record or a dead process.
+ * A live process whose port stayed silent or kept refusing is a different fact. Cellar's app can block its own event loop for
  * seconds, and calling that "not running" made agents report crashes that
  * never happened.
  *
@@ -412,17 +411,20 @@ function reportNoAnswer(workspace, { verdict, rt, waitedMs }, log) {
 		log('the terminal where Cellar runs.');
 		return;
 	}
+	if (verdict === 'refused') {
+		log(`Cellar is running in ${workspace} (pid ${rt.pid}) but its MCP port ${rt.mcpPort} is not listening:`);
+		log(`it refused the connection for ${seconds(waitedMs)} s.`);
+		log('your MCP config and this folder are fine. Cellar may still be starting, or its MCP server failed to');
+		log('start. Look at the terminal where Cellar runs.');
+		return;
+	}
 	// This is the message a user meets when their agent config is CORRECT but
 	// nothing is serving it, so it must not read like a misconfiguration: say
 	// what is missing (a running instance), that the wiring itself is fine, and
 	// the exact command that fixes it. `cellar mcp` deliberately does not start
 	// an instance - it bridges to the one the human is working in, and silently
 	// booting a headless second Cellar behind their back is a different feature.
-	if (verdict === 'refused') {
-		log(`no Cellar instance is running in ${workspace}: nothing is listening on its MCP port ${rt.mcpPort}.`);
-	} else {
-		log(`no Cellar instance is running in ${workspace}.`);
-	}
+	log(`no Cellar instance is running in ${workspace}.`);
 	log('this bridge attaches to a running Cellar - it never starts one - so there is nothing to connect to yet.');
 	log('that usually means Cellar simply is not running, NOT that your MCP config is wrong. Start it there:');
 	log(`    cd ${workspace} && cellar`);

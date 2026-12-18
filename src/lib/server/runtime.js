@@ -277,12 +277,14 @@ export const INSTANCE_ANSWER_WAIT_MS = 25000;
  *   - `answered` - the port answered. `rt` is the record it answered for.
  *   - `none`     - no runtime record, or one without an MCP port.
  *   - `gone`     - the recorded process is not alive.
- *   - `refused`  - the process is alive, but its MCP port refused the connection.
+ *   - `refused`  - the process is alive, but its MCP port still refused the
+ *                  connection when `waitMs` ran out.
  *   - `silent`   - the process is alive, and the port neither answered nor refused
  *                  within `waitMs`.
  *
- * Only `silent` is waited on. A timeout or other failed probe is retried until
- * `waitMs` has passed. The record is read again before every probe, so a
+ * A live process is waited on whatever the probe says: a refusal may be an
+ * instance that is still booting, and a timeout one whose event loop is blocked.
+ * Every probe that did not answer is retried until `waitMs` has passed. The record is read again before every probe, so a
  * restart during the wait is followed to the new instance. The total wait is
  * bounded: each probe's timeout is cut to the time left before the deadline.
  *
@@ -317,9 +319,9 @@ export async function awaitInstanceAnswer(
 		if (!rt || !rt.mcpPort) return result('none', rt);
 		if (!isPidAlive(rt.pid)) return result('gone', rt);
 		const outcome = await probe(rt.mcpPort, Math.max(1, Math.min(probeTimeoutMs, deadline - Date.now())));
-		if (outcome === 'answered' || outcome === 'refused') return result(outcome, rt);
+		if (outcome === 'answered') return result(outcome, rt);
 		const left = deadline - Date.now();
-		if (left <= 0) return result('silent', rt);
+		if (left <= 0) return result(outcome === 'refused' ? 'refused' : 'silent', rt);
 		if (!warned) {
 			warned = true;
 			onSilence?.(rt, waitMs);

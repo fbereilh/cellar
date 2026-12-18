@@ -137,17 +137,43 @@ describe('cellar mcp startup verdict', () => {
 		expect(r.lines.join('\n')).toMatch(new RegExp(`Cellar \\(pid ${child.pid}\\) did not answer on MCP port ${port}; waiting`));
 	}, 45000);
 
-	it('says "not running" at once when the port refuses the connection', async () => {
+	it('says Cellar is running, never "not running", when a live process keeps refusing', async () => {
 		const port = await closedPort();
 		writeRuntime(ws, { mcpPort: port, appPort: port + 1, pid: process.pid });
 
-		// The default 25 s wait: a refusal must not spend it.
-		const r = await startBridge();
+		const r = await startBridge({ waitMs: 800, probeTimeoutMs: 300, pauseMs: 50 });
 
 		expect(r.fatal).toBe(1);
-		expect(r.lines[0]).toMatch(new RegExp(`no Cellar instance is running in .*: nothing is listening on its MCP port ${port}\\.`));
-		expect(r.elapsedMs).toBeLessThan(10000);
+		const text = r.lines.join('\n');
+		expect(text).toMatch(new RegExp(`Cellar is running in .* \\(pid ${process.pid}\\) but its MCP port ${port} is not listening`));
+		expect(text).not.toMatch(/not running/);
+		expect(r.elapsedMs).toBeGreaterThanOrEqual(800);
 	});
+
+	it('attaches to an instance that starts listening while it boots', async () => {
+		// The launcher records its live pid before the app listens: the port refuses first.
+		const port = await closedPort();
+		writeRuntime(ws, { mcpPort: port, appPort: port + 1, pid: process.pid });
+		const srv = http.createServer((_req, res) => {
+			res.statusCode = 400;
+			res.end('{}');
+		});
+		const listening = new Promise<void>((resolve) =>
+			setTimeout(() => srv.listen(port, '127.0.0.1', () => resolve()), 1000)
+		);
+		try {
+			const r = await startBridge({ waitMs: 20000, probeTimeoutMs: 300, pauseMs: 50 });
+			await listening;
+
+			expect(r.fatal).toBeUndefined();
+			expect(r.started).toBe(true);
+			expect(r.elapsedMs).toBeGreaterThanOrEqual(900);
+		} finally {
+			stopBridge?.();
+			stopBridge = undefined;
+			await new Promise<void>((res) => srv.close(() => res()));
+		}
+	}, 45000);
 
 	it('says "not running" at once when the recorded process is gone', async () => {
 		const port = await closedPort();
