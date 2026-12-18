@@ -151,6 +151,24 @@ describe('an unreadable checkpoint index', () => {
 		expect(readFileSync(indexPath(ws), 'utf8')).toBe(cut);
 	});
 
+	it('refuses to delete an output-less cell, whose source no checkpoint could keep', async () => {
+		const { ws, target } = await workspaceWithHistory();
+		const cut = truncateIndex(ws);
+		const { svc, nb } = await load(ws);
+		const bare = nb.addCell(null, 'code', target, null, 'x = 1');
+		const r = svc.removeCells([bare.id], target, { allowUnrecoverable: false });
+		expect(r).toMatchObject({ ok: false, refused: 'outputs_unrecoverable' });
+		expect((r as { reason: string }).reason).toMatch(/no pre-action checkpoint could be taken/);
+		expect(nb.getCell(bare.id, target)?.source).toBe('x = 1');
+
+		const waived = svc.removeCells([bare.id], target, { allowUnrecoverable: true });
+		expect(waived).toMatchObject({ ok: true, undo: { outputs_recoverable: false } });
+		expect((waived as { undo: { reason: string } }).undo.reason).toMatch(/no pre-action checkpoint could be taken/);
+		expect(nb.getCell(bare.id, target)).toBeFalsy();
+		await waitForFlush();
+		expect(readFileSync(indexPath(ws), 'utf8')).toBe(cut);
+	});
+
 	it('tells a waiving caller that no checkpoint was taken, not only that outputs were lost', async () => {
 		const { ws, target, cellId } = await workspaceWithHistory();
 		truncateIndex(ws);

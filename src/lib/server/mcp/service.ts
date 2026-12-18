@@ -1792,7 +1792,21 @@ export function removeCells(ids: string[], nb?: string | null, { allowUnrecovera
 		const guard = destructiveCheckpoint(target, allowUnrecoverable);
 		if ('refused' in guard) return guard;
 		undo = undoWarning(guard.cp);
-	} else checkpointBeforeDestructiveAgentAction(target, { retention: 'capped' });
+	} else {
+		const cp = checkpointBeforeDestructiveAgentAction(target, { retention: 'capped' });
+		// No checkpoint at all (an unreadable index): the deleted SOURCE would be
+		// unrecoverable, so refuse like the guaranteed tier, or say so when waived.
+		if (cp.notTaken) {
+			if (!allowUnrecoverable) {
+				return {
+					ok: false as const,
+					refused: 'outputs_unrecoverable' as const,
+					reason: `nothing was changed: no pre-action checkpoint could be taken (${cp.outputsError ?? 'unknown error'}), so undo could not restore anything this call changes. Repair the workspace's .cellar/checkpoints.json or move it aside, then retry - or pass allow_unrecoverable:true to proceed knowingly.`
+				};
+			}
+			undo = undoWarning(cp);
+		}
+	}
 	const res = deleteCells(full, target);
 	if (!res.ok) return { ok: false as const, refused: res.reason };
 	return { ok: true as const, deleted, count: deleted.length, ...undo };
