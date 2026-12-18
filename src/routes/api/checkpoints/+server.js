@@ -3,7 +3,8 @@ import {
 	listCheckpoints,
 	createCheckpoint,
 	restoreCheckpoint,
-	undoLastAgentAction
+	undoLastAgentAction,
+	CheckpointIndexUnreadableError
 } from '$lib/server/checkpoints';
 
 /**
@@ -17,13 +18,23 @@ import {
  *
  * Every response echoes the fresh `checkpoints` list so the UI updates in one round
  * trip. `path` is a workspace-relative notebook path (defaults to the active one).
+ *
+ * An unreadable `.cellar/checkpoints.json` answers 500 with the reason, so the
+ * History panel shows it instead of an empty history.
  */
+
+/** The SvelteKit error for a failed checkpoint call. */
+function failure(err) {
+	if (err instanceof CheckpointIndexUnreadableError) return error(500, err.message);
+	return error(400, String(err?.message ?? err));
+}
+
 export function GET({ url }) {
 	const path = url.searchParams.get('path') || undefined;
 	try {
 		return json({ checkpoints: listCheckpoints(path) });
 	} catch (err) {
-		throw error(400, String(err?.message ?? err));
+		throw failure(err);
 	}
 }
 
@@ -46,6 +57,6 @@ export async function POST({ request }) {
 		throw error(400, 'unknown action');
 	} catch (err) {
 		if (err?.status) throw err; // a SvelteKit error() - preserve its status
-		throw error(400, String(err?.message ?? err));
+		throw failure(err);
 	}
 }

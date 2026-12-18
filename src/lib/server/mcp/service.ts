@@ -1696,6 +1696,13 @@ function destructiveCheckpoint(
 		retention: 'guaranteed',
 		abandonIfOutputsLost: !allowUnrecoverable
 	});
+	if (cp.notTaken && !allowUnrecoverable) {
+		return {
+			ok: false,
+			refused: 'outputs_unrecoverable',
+			reason: `nothing was changed: no pre-action checkpoint could be taken (${cp.outputsError ?? 'unknown error'}), so undo could not restore anything this call changes. Repair the workspace's .cellar/checkpoints.json or move it aside, then retry - or pass allow_unrecoverable:true to proceed knowingly.`
+		};
+	}
 	if (cp.outputsTruncated && !allowUnrecoverable) {
 		return {
 			ok: false,
@@ -1785,7 +1792,21 @@ export function removeCells(ids: string[], nb?: string | null, { allowUnrecovera
 		const guard = destructiveCheckpoint(target, allowUnrecoverable);
 		if ('refused' in guard) return guard;
 		undo = undoWarning(guard.cp);
-	} else checkpointBeforeDestructiveAgentAction(target, { retention: 'capped' });
+	} else {
+		const cp = checkpointBeforeDestructiveAgentAction(target, { retention: 'capped' });
+		// No checkpoint at all (an unreadable index): the deleted SOURCE would be
+		// unrecoverable, so refuse like the guaranteed tier, or say so when waived.
+		if (cp.notTaken) {
+			if (!allowUnrecoverable) {
+				return {
+					ok: false as const,
+					refused: 'outputs_unrecoverable' as const,
+					reason: `nothing was changed: no pre-action checkpoint could be taken (${cp.outputsError ?? 'unknown error'}), so undo could not restore anything this call changes. Repair the workspace's .cellar/checkpoints.json or move it aside, then retry - or pass allow_unrecoverable:true to proceed knowingly.`
+				};
+			}
+			undo = undoWarning(cp);
+		}
+	}
 	const res = deleteCells(full, target);
 	if (!res.ok) return { ok: false as const, refused: res.reason };
 	return { ok: true as const, deleted, count: deleted.length, ...undo };
@@ -1919,6 +1940,14 @@ export function clearOutputs(
  * saying it and the other three staying silent about the same loss.
  */
 function undoWarning(cp: CheckpointMeta) {
+	if (cp.notTaken) {
+		return {
+			undo: {
+				outputs_recoverable: false as const,
+				reason: `no pre-action checkpoint could be taken (${cp.outputsError ?? 'unknown error'}) and allow_unrecoverable was set, so undo cannot restore anything this call changed`
+			}
+		};
+	}
 	if (!cp.outputsTruncated) return {};
 	return {
 		undo: {

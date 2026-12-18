@@ -932,15 +932,17 @@ describe('an index write that never lands is treated as an unrecoverable checkpo
 	 */
 	function withUnwritableIndex<T>(target: string, fn: () => T): T {
 		// Force the sidecar directory into existence and leave it WRITABLE: the point
-		// is that the outputs land and only the reference to them does not.
+		// is that the outputs land and only the reference to them does not. The index
+		// is written to a temp file in `.cellar/` and renamed over the old one, so a
+		// read-only index file would still be replaced: lock `.cellar/` itself.
 		cpmod.createCheckpoint(target, { trigger: 'manual' });
-		const index = join(WS, '.cellar', 'checkpoints.json');
-		writeFileSync(index, '{}');
-		chmodSync(index, 0o400);
+		const dir = join(WS, '.cellar');
+		writeFileSync(join(dir, 'checkpoints.json'), '{}');
+		chmodSync(dir, 0o500);
 		try {
 			return fn();
 		} finally {
-			chmodSync(index, 0o600);
+			chmodSync(dir, 0o700);
 		}
 	}
 

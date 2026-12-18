@@ -48,6 +48,9 @@
 			error = '';
 		} catch (err) {
 			if (mine !== seq) return;
+			// A failed load means the list is unknown, so show none rather than another
+			// notebook's, or an "empty" history that may not be empty.
+			checkpoints = [];
 			error = String((err as Error)?.message ?? err);
 		} finally {
 			if (mine === seq) loading = false;
@@ -155,7 +158,7 @@
 				<div class="flex items-center gap-2 px-1 py-2 text-xs text-base-content/40">
 					<span class="loading loading-spinner loading-xs"></span> loading…
 				</div>
-			{:else if !checkpoints.length}
+			{:else if !checkpoints.length && !error}
 				<p class="px-1 py-2 text-xs text-base-content/40">
 					No checkpoints yet. Use <span class="font-medium">Checkpoint now</span> above, or one is taken automatically before an agent changes this notebook.
 				</p>
