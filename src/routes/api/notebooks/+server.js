@@ -1,5 +1,6 @@
 import { json, error } from '@sveltejs/kit';
 import { getNotebook, setActiveNotebook, createNotebook } from '$lib/server/notebook';
+import { kernelLossFor } from '$lib/server/kernel-loss';
 
 /**
  * Live notebook documents. GET loads a workspace `.ipynb` as a live,
@@ -8,11 +9,17 @@ import { getNotebook, setActiveNotebook, createNotebook } from '$lib/server/note
  * `create: true`) materializes it on disk first. Both address the notebook by
  * its workspace-relative path (`path` query / body); omitting it targets the
  * default workspace notebook.
+ *
+ * GET also returns `kernelLoss`: why the notebook's kernel last lost its
+ * variables without being asked (an idle cull or a process death), or null. A
+ * reload or reconnect reads it here, since the `kernel:loss` event may have gone
+ * to no open tab.
  */
 export function GET({ url }) {
 	const path = url.searchParams.get('path') || undefined;
 	try {
-		return json({ notebook: getNotebook(path) });
+		const notebook = getNotebook(path);
+		return json({ notebook, kernelLoss: kernelLossFor(notebook.path) });
 	} catch (err) {
 		throw error(400, String(err?.message ?? err));
 	}

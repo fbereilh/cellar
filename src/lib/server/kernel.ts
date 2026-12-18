@@ -59,6 +59,8 @@ import {
 } from './widgets';
 import { logInfo, logWarn, logError } from './logs';
 import { sampleKernelMemory } from './kernelMemory';
+import { kernelCullPolicy } from './kernel-cull.js';
+import { classifyVanishedKernel, forgetKernelLossesUnder, recordKernelLoss } from './kernel-loss';
 import type { RunStreamEvent, ExecuteOptions, SessionId, KernelStatus } from './types';
 import type { KernelListEntry } from '$lib/kernelBadge';
 import { asText, stripAnsi } from '$lib/outputText';
@@ -877,20 +879,42 @@ async function getManager(): Promise<KernelManager> {
 }
 
 /**
+ * Each running kernel's last activity (epoch ms), as the server's last poll
+ * reported it, keyed by kernel id. A kernel that vanishes is gone from the list
+ * by the time `runningChanged` fires, so its last reading is kept here to tell an
+ * idle cull from a stop Cellar cannot explain (`classifyVanishedKernel`).
+ */
+const lastActivityById = new Map<string, number>();
+
+/**
+ * The idle timeout the launcher gave the sidecar's culler, or null when culling
+ * is off. Read from the same environment with the same parser as `bin/cellar.js`.
+ */
+function cullIdleTimeoutSeconds(): number | null {
+	return kernelCullPolicy(process.env)?.timeoutSeconds ?? null;
+}
+
+/**
  * Reconcile the kernel Map against the server's live running list: any kernel we
  * still hold whose connection is no longer running server-side was culled (idle
- * shutdown) — tear it down so its card drops and its epoch is invalidated. Driven
- * by the KernelManager's `runningChanged` poll. Safe to call repeatedly:
- * `teardownKernel` is idempotent (it removes the Map entry synchronously), so a
- * repeated poll can't double-process. A still-booting kernel (null connection) is
- * skipped — it isn't in the running list yet by our own doing, not a cull.
+ * shutdown) or otherwise stopped outside Cellar - tear it down so its card drops
+ * and its epoch is invalidated, and record the loss so the notebook says why its
+ * variables are gone. Driven by the KernelManager's `runningChanged` poll. Safe
+ * to call repeatedly: `teardownKernel` is idempotent (it removes the Map entry
+ * synchronously), so a repeated poll can't double-process. A still-booting kernel
+ * (null connection) is skipped - it isn't in the running list yet by our own
+ * doing, not a cull.
  */
 function reconcileCulledKernels(): void {
 	const mgr = manager;
 	if (!mgr || typeof mgr.running !== 'function') return;
 	const liveIds = new Set<string>();
 	try {
-		for (const model of mgr.running()) liveIds.add(model.id);
+		for (const model of mgr.running()) {
+			liveIds.add(model.id);
+			const at = model.last_activity ? Date.parse(model.last_activity) : NaN;
+			if (Number.isFinite(at)) lastActivityById.set(model.id, at);
+		}
 	} catch {
 		return; // a transient poll error must never tear kernels down
 	}
@@ -898,9 +922,21 @@ function reconcileCulledKernels(): void {
 		const conn = nbKernel.connection;
 		if (!conn) continue; // still starting — not a cull
 		if (liveIds.has(conn.id)) continue; // still alive server-side
-		logWarn('kernel', `kernel for ${nbKernel.nbPath} was culled by the sidecar (idle); reconciling`);
+		const loss = classifyVanishedKernel({
+			lastActivity: lastActivityById.get(conn.id) ?? null,
+			idleTimeoutSeconds: cullIdleTimeoutSeconds(),
+			now: Date.now()
+		});
+		logWarn(
+			'kernel',
+			loss.kind === 'culled'
+				? `kernel for ${nbKernel.nbPath} was culled by the sidecar after ${loss.idleTimeoutSeconds}s idle; namespace cleared`
+				: `kernel for ${nbKernel.nbPath} is no longer running on the Jupyter server; namespace cleared`
+		);
+		recordKernelLoss(nbKernel.nbPath, loss);
 		void teardownKernel(nbKernel, 'kernel_culled', { alreadyGone: true }).then(publishKernelStatus);
 	}
+	for (const id of [...lastActivityById.keys()]) if (!liveIds.has(id)) lastActivityById.delete(id);
 }
 
 /**
@@ -2143,6 +2179,7 @@ function getKernel(nbPath: string): Promise<KernelConnection> {
 			if (!isBusyIdle || nbKernel.userRuns > 0) scheduleKernelStatus();
 			if (status !== 'autorestarting') return;
 			logWarn('kernel', `kernel for ${nbPath} died and was autorestarted; namespace cleared`);
+			recordKernelLoss(nbPath, { kind: 'died', at: Date.now() });
 			beginSession(nbKernel);
 			// The active run's reply will never arrive (the process died and was replaced),
 			// so force-abort it — otherwise its queue slot never frees. Then drop pending
@@ -2228,6 +2265,8 @@ function getKernel(nbPath: string): Promise<KernelConnection> {
 export async function shutdownKernelsUnder(deletedPath: string): Promise<number> {
 	const deletedAbs = resolveNotebookPath(deletedPath);
 	abortChatRunsUnder(deletedAbs, sep);
+	// A deleted notebook's loss notice must not greet a new notebook at that path.
+	forgetKernelLossesUnder(deletedAbs, sep);
 	const prefix = deletedAbs + sep;
 	const victims = [...kernels.values()].filter(
 		(k) => k.nbPath === deletedAbs || k.nbPath.startsWith(prefix)
