@@ -860,10 +860,52 @@ export function makeSettings(signal?: AbortSignal) {
 	});
 }
 
+/** What `future.dispose()` rejects a still-unanswered `kernel_info_request` with. */
+const CANCELED_KERNEL_INFO = 'Canceled future for kernel_info_request message before replies were done';
+
+/**
+ * Keep a restart from crashing the server through @jupyterlab's connect-time
+ * `kernel_info_request`.
+ *
+ * Each time a socket opens, @jupyterlab calls `this.requestKernelInfo()` and chains on
+ * it with `void p.then(sendPendingOnce)`, with no rejection handler. `restart()` and a
+ * server-side autorestart dispose every in-flight future, which rejects a request still
+ * unanswered with `CANCELED_KERNEL_INFO`. `requestKernelInfo` swallows that only when
+ * the whole connection is disposed. Otherwise nothing handles the rejection, and Node
+ * exits on it, taking every kernel with it.
+ *
+ * It is not rare. About 1 restart in 15 under load, the reconnect's own request gets no
+ * reply. The restart still succeeds because `restartKernelNow` re-asks, but the lost
+ * request stays pending in the connection until the NEXT restart disposes it.
+ *
+ * So every connection gets a `requestKernelInfo` that turns exactly that rejection into
+ * a promise that never settles. A canceled request has no reply to wait for, and never
+ * settling keeps @jupyterlab's own flow as it was: `sendPendingOnce` still runs from its
+ * failsafe timer, never early in the middle of a restart. Every other rejection still
+ * reaches the caller. Cellar's own caller, the restart's re-ask, never awaits it.
+ */
+function absorbCanceledKernelInfo(kernel: KernelConnection): KernelConnection {
+	if (typeof kernel.requestKernelInfo !== 'function') return kernel;
+	const request = kernel.requestKernelInfo.bind(kernel);
+	kernel.requestKernelInfo = () =>
+		request().catch((err: unknown) => {
+			if (err instanceof Error && err.message === CANCELED_KERNEL_INFO) return new Promise<never>(() => {});
+			throw err;
+		});
+	return kernel;
+}
+
 /** The shared KernelManager, created on first use. */
 async function getManager(): Promise<KernelManager> {
 	if (!manager) {
 		manager = new KernelManager({ serverSettings: makeSettings() });
+		// Every connection the manager makes - `startNew` goes through `connectTo` too -
+		// is guarded before its socket can open. See `absorbCanceledKernelInfo`.
+		// Feature-guarded so a mock manager without `connectTo` is a harmless no-op.
+		if (typeof manager.connectTo === 'function') {
+			const connectTo = manager.connectTo.bind(manager);
+			manager.connectTo = (options) => absorbCanceledKernelInfo(connectTo(options));
+		}
 		// Detect idle-culled kernels. The sidecar's MappingKernelManager culls a
 		// kernel that has been idle past `cull_idle_timeout` (configured in
 		// bin/cellar.js); when it does, the kernel vanishes from the server's running
