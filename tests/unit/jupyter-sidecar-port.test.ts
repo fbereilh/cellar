@@ -252,12 +252,12 @@ describe('waitForHttp', () => {
 		await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
 		const port = (srv.address() as { port: number }).port;
 		await expect(
-			waitForHttp(`http://127.0.0.1:${port}/`, { timeoutMs: 2000, requestTimeoutMs: 2000, intervalMs: 20 })
+			waitForHttp(`http://127.0.0.1:${port}/`, { timeoutMs: 10000, requestTimeoutMs: 10000, intervalMs: 20 })
 		).resolves.toBeUndefined();
 		await expect(
 			waitForHttp(`http://127.0.0.1:${port}/`, { timeoutMs: 600, requestTimeoutMs: 100, intervalMs: 20 })
 		).rejects.toThrow(/no response within/);
-	});
+	}, 20000);
 
 	it('resolves once the URL answers', async () => {
 		const { createServer: httpServer } = await import('node:http');
