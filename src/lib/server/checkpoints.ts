@@ -270,6 +270,12 @@ function outputBudgetBytes(): number {
 	const raw = Number(process.env.CELLAR_CHECKPOINT_OUTPUT_BUDGET_BYTES);
 	return Number.isFinite(raw) && raw > 0 ? raw : 256 * 1024 * 1024;
 }
+/** A byte count as a person reads it: `256 MB`, `48.8 KB`, `512 B`. Never rounds a nonzero size to 0. */
+function sizeText(n: number): string {
+	if (n >= 1024 * 1024) return `${+(n / (1024 * 1024)).toFixed(1)} MB`;
+	if (n >= 1024) return `${+(n / 1024).toFixed(1)} KB`;
+	return `${n} B`;
+}
 /**
  * Per-snapshot cap on the RECOVERABLE tier's stored outputs, measured on the
  * serialized sidecar bytes. Past it the outputs are dropped and the snapshot keeps
@@ -817,15 +823,16 @@ function ensureMigrated(): void {
 	splitDone = true;
 	splitFailure = null;
 	sidecarLedger = null; // the split added sidecars; count them afresh on the next budget pass
-	const budgetMb = Math.round(outputBudgetBytes() / (1024 * 1024));
+	const budget = sizeText(outputBudgetBytes());
+	const { notebooks, droppedInline: inline, droppedFlat: flat } = installed;
 	logInfo(
 		'checkpoints',
-		`Moved the checkpoint history of ${installed.notebooks} notebook(s) from .cellar/checkpoints.json into one folder per notebook in .cellar/checkpoints/. ` +
-			(installed.droppedInline
-				? `${installed.droppedInline} old checkpoint output(s) were dropped to keep stored outputs within the ${budgetMb} MB budget; ${shown(backup)} still holds them. `
+		`Moved the checkpoint history of ${notebooks} ${notebooks === 1 ? 'notebook' : 'notebooks'} from .cellar/checkpoints.json into one folder per notebook in .cellar/checkpoints/. ` +
+			(inline
+				? `To stay within the ${budget} checkpoint output budget, ${inline} old checkpoint ${inline === 1 ? 'output was' : 'outputs were'} dropped; ${shown(backup)} still holds ${inline === 1 ? 'it' : 'them'}. `
 				: '') +
-			(installed.droppedFlat
-				? `${installed.droppedFlat} old checkpoint output file(s) were dropped to keep stored outputs within the ${budgetMb} MB budget; they were separate files, not part of ${shown(backup)}, and it does not hold them. `
+			(flat
+				? `To stay within the ${budget} checkpoint output budget, ${flat} old checkpoint output ${flat === 1 ? 'file was' : 'files were'} dropped; ${flat === 1 ? 'it was a separate file' : 'they were separate files'} that ${shown(backup)} does not hold. `
 				: '') +
 			`The old file is kept as ${shown(backup)}; delete it once you no longer need it.`
 	);

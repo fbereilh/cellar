@@ -170,8 +170,12 @@
 							<span class="min-w-0 flex-1 truncate text-xs text-base-content/80" title={cp.label}>{cp.label}</span>
 						</div>
 						<div class="mt-1 flex items-center justify-between gap-2">
-							<span class="whitespace-nowrap text-[11px] text-base-content/45" title={new Date(cp.at).toLocaleString()}>
-								{relativeTimeLong(cp.at, nowMs())} · {cp.cellCount} cell{cp.cellCount === 1 ? '' : 's'}{cp.outputsTruncated ? ' · outputs trimmed' : ''}
+							<!-- min-w-0 lets the line wrap instead of pushing the Restore button out of
+							     the card; each part stays whole, so it wraps only between parts. -->
+							<span class="min-w-0 text-[11px] text-base-content/45" title={new Date(cp.at).toLocaleString()} data-testid="checkpoint-meta">
+								<span class="whitespace-nowrap">{relativeTimeLong(cp.at, nowMs())}</span>
+								<span class="whitespace-nowrap">· {cp.cellCount} cell{cp.cellCount === 1 ? '' : 's'}</span>
+								{#if cp.outputsTruncated}<span class="whitespace-nowrap">· outputs trimmed</span>{/if}
 							</span>
 							{#if confirmId === cp.id}
 								<span class="flex shrink-0 items-center gap-1">

@@ -379,11 +379,17 @@ describe('splitting an old index whose outputs exceed the budget', () => {
 			expect(outputText(held.cells.find((c: { id: string }) => c.id === a.cellId))).toBe(big('O'));
 
 			const line = logs.getLogs().find((e) => e.source === 'checkpoints' && /Moved the checkpoint history/.test(e.message))!.message;
-			const inlineCount = Number(/(\d+) old checkpoint output\(s\) were dropped/.exec(line)?.[1]);
-			const flatCount = Number(/(\d+) old checkpoint output file\(s\) were dropped/.exec(line)?.[1]);
+			const inlineCount = Number(/(\d+) old checkpoint outputs? (?:was|were) dropped/.exec(line)?.[1]);
+			const flatCount = Number(/(\d+) old checkpoint output files? (?:was|were) dropped/.exec(line)?.[1]);
 			expect(inlineCount).toBe(1);
 			expect(flatCount).toBe(1);
 			expect(inlineCount + flatCount).toBe(flagged.length);
+			// One of each, said in the singular, with the budget in units a reader can use:
+			// 50,000 bytes is 48.8 KB, and rounding it to whole megabytes would print "0 MB".
+			expect(line).toMatch(/1 old checkpoint output was dropped; \.cellar\/checkpoints\.json\.backup still holds it\./);
+			expect(line).toMatch(/1 old checkpoint output file was dropped; it was a separate file that \.cellar\/checkpoints\.json\.backup does not hold\./);
+			expect(line).toMatch(/within the 48\.8 KB checkpoint output budget/);
+			expect(line).not.toMatch(/\(s\)|\b0 MB\b/);
 			await waitForFlush();
 		} finally {
 			delete process.env.CELLAR_CHECKPOINT_OUTPUT_BUDGET_BYTES;
@@ -397,6 +403,7 @@ describe('splitting an old index whose outputs exceed the budget', () => {
 		cp.listCheckpoints(a.target);
 		const line = logs.getLogs().find((e) => e.source === 'checkpoints' && /Moved the checkpoint history/.test(e.message))!.message;
 		expect(line).not.toMatch(/dropped/);
+		expect(line).toMatch(/history of 2 notebooks from/);
 	});
 });
 
