@@ -185,10 +185,19 @@ test('marking another cell moves the mark: one main cell per notebook', async ({
 	await expect(inCell(page, ids[1], 'rust-export-dropped-badge')).toHaveCount(0);
 	await expect(inCell(page, ids[2], 'rust-export-dropped-badge')).toHaveText(/statements not exported/);
 
-	// The server holds exactly the mark the page shows, and it survives a reload.
-	const view = await request.get(`${baseURL}/api/notebooks?path=moves.ipynb`);
-	const cells = (await view.json()).notebook.cells as Array<{ id: string; metadata?: { cellar?: { export_main?: boolean } } }>;
-	expect(cells.filter((c) => c.metadata?.cellar?.export_main === true).map((c) => c.id)).toEqual([ids[1]]);
+	// The server holds exactly the mark the page shows, and it survives a reload. The
+	// page applies the mark before its PATCH lands, so poll the server rather than read
+	// it once: a single read raced that PATCH in CI and saw the previous mark.
+	await expect
+		.poll(async () => {
+			const view = await request.get(`${baseURL}/api/notebooks?path=moves.ipynb`);
+			const cells = (await view.json()).notebook.cells as Array<{
+				id: string;
+				metadata?: { cellar?: { export_main?: boolean } };
+			}>;
+			return cells.filter((c) => c.metadata?.cellar?.export_main === true).map((c) => c.id);
+		})
+		.toEqual([ids[1]]);
 	// A single-click preview tab is not kept across a reload, so open it again.
 	await openNotebook(page, 'moves.ipynb');
 	await expect(inCell(page, ids[1], 'toggle-export-main')).toHaveAttribute('aria-pressed', 'true');
