@@ -875,11 +875,14 @@ function splitLegacyStore(store: Record<string, Checkpoint[]>, staging: string):
 	const flatSidecars: string[] = [];
 	const existingByKey = new Map<string, Checkpoint[] | null>();
 	const candidates: { id: string; at: number; bytes: number }[] = [];
+	const inlineBytes = new Map<string, number>();
 	for (const key of Object.keys(store)) {
 		const list = store[key];
 		if (!list.length) continue;
 		const existing = readTargetIndex(join(root, slugFor(key)), key);
 		existingByKey.set(key, existing);
+		const stagedOutputs = join(staging, slugFor(key), OUTPUTS_DIR);
+		mkdirSync(stagedOutputs, { recursive: true });
 		const kept = new Set(existing?.map((c) => c.id));
 		for (const old of list) {
 			if (kept.has(old.id)) continue;
@@ -888,13 +891,21 @@ function splitLegacyStore(store: Record<string, Checkpoint[]>, staging: string):
 				const flat = join(root, `${old.id}.json`);
 				if (existsSync(flat)) candidates.push({ id: `${key}\0${old.id}`, at, bytes: statSync(flat).size });
 			} else if (old.cells.some((c) => c?.outputs?.length)) {
-				candidates.push({ id: `${key}\0${old.id}`, at, bytes: Buffer.byteLength(JSON.stringify(old.cells.map((c) => c?.outputs ?? []))) });
+				// Outputs an older Cellar stored inline, written once here in the positional sidecar
+				// shape `snapshotCells` reads; one the budget leaves out is removed from the staging
+				// below. A plain write, like every sidecar: syncing each one to disk cost about 4 ms
+				// a file, seconds for a large history, and the backup keeps the original bytes.
+				const json = JSON.stringify(old.cells.map((c) => c?.outputs ?? []));
+				writeFileSync(join(stagedOutputs, `${old.id}.json`), json);
+				const bytes = Buffer.byteLength(json);
+				inlineBytes.set(`${key}\0${old.id}`, bytes);
+				candidates.push({ id: `${key}\0${old.id}`, at, bytes });
 			}
 		}
 	}
 	// The budget, applied as `enforceOutputBudget` would: the newest outputs are kept
 	// while they fit beside the sidecars already in notebook folders, and every older
-	// one is left out, so none of them is staged only to be shed by the next checkpoint.
+	// one is left out, so none of them is installed only to be shed by the next checkpoint.
 	let room = outputBudgetBytes();
 	for (const e of scanSidecars().values()) room -= e.bytes;
 	const dropped = new Set<string>();
@@ -909,7 +920,6 @@ function splitLegacyStore(store: Record<string, Checkpoint[]>, staging: string):
 		const slug = slugFor(key);
 		const target = join(root, slug);
 		const staged = join(staging, slug);
-		mkdirSync(join(staged, OUTPUTS_DIR), { recursive: true });
 		const kept = new Set(existing?.map((c) => c.id));
 		const added: Checkpoint[] = [];
 		const sidecars = new Map<string, number>();
@@ -929,6 +939,7 @@ function splitLegacyStore(store: Record<string, Checkpoint[]>, staging: string):
 					flatSidecars.push(join(root, `${old.id}.json`));
 				} else {
 					droppedInline++;
+					rmSync(dest, { force: true });
 				}
 				cp.outputsStored = false;
 				delete cp.outputBytes;
@@ -947,14 +958,9 @@ function splitLegacyStore(store: Record<string, Checkpoint[]>, staging: string):
 					cp.outputsTruncated = true;
 					cp.outputsError = 'the stored outputs could not be read (ENOENT)';
 				}
-			} else if (old.cells.some((c) => c?.outputs?.length)) {
-				// Outputs an older Cellar stored inline: the positional sidecar shape `snapshotCells`
-				// reads. A plain write, like every sidecar: syncing each one to disk cost about 4 ms
-				// a file, seconds for a large history, and the backup keeps the original bytes.
-				const json = JSON.stringify(old.cells.map((c) => c?.outputs ?? []));
-				writeFileSync(dest, json);
+			} else if (inlineBytes.has(`${key}\0${old.id}`)) {
 				cp.outputsStored = true;
-				cp.outputBytes = Buffer.byteLength(json);
+				cp.outputBytes = inlineBytes.get(`${key}\0${old.id}`)!;
 				sidecars.set(old.id, cp.outputBytes);
 			}
 			if (cp.outputsStored && Number.isFinite(cp.at)) {
