@@ -323,6 +323,83 @@ describe('one index per notebook', () => {
 	});
 });
 
+describe('splitting an old index whose outputs exceed the budget', () => {
+	it('drops the oldest outputs at the split, flags them, keeps the newest byte for byte, and logs the real count', async () => {
+		const ws = await freshWorkspace();
+		const { nb } = await load(ws);
+		const a = notebookWithOutput(nb, 'a.ipynb', 'x');
+		const b = notebookWithOutput(nb, 'b.ipynb', 'x');
+		// Every snapshot's outputs serialize to just over 20 KB, so a 50 KB budget fits two of them.
+		const withText = (target: string, text: string) => nb.listCells(target).map((c) => ({ ...c, outputs: c.id === a.cellId || c.id === b.cellId ? out(text) : [] }));
+		const sourcesOnly = (target: string) => nb.listCells(target).map((c) => ({ ...c, outputs: [] }));
+		const big = (ch: string) => ch.repeat(20_000);
+		mkdirSync(join(ws, '.cellar', 'checkpoints'), { recursive: true });
+		const flatCells = withText(b.target, big('F'));
+		writeFileSync(flatSidecar(ws, 'flat-oldest'), JSON.stringify(flatCells.map((c) => c.outputs)));
+		const entry = (id: string, at: number, cells: unknown[]) => ({ id, at, trigger: 'manual', label: 'Manual checkpoint', cellCount: cells.length, cells });
+		const store = {
+			'a.ipynb': [entry('inline-old', 1_000, withText(a.target, big('O'))), entry('inline-newest', 3_000, withText(a.target, big('N')))],
+			'b.ipynb': [
+				{ ...entry('flat-oldest', 500, sourcesOnly(b.target)), outputsStored: true, outputBytes: statSync(flatSidecar(ws, 'flat-oldest')).size },
+				entry('inline-mid', 2_000, withText(b.target, big('M')))
+			]
+		};
+		const original = JSON.stringify(store, null, 2) + '\n';
+		writeFileSync(legacyPath(ws), original);
+
+		process.env.CELLAR_CHECKPOINT_OUTPUT_BUDGET_BYTES = '50000';
+		try {
+			const { cp, nb: nb2 } = await load(ws);
+			const logs = await import('../../src/lib/server/logs');
+			const metaA = cp.listCheckpoints(a.target);
+			const metaB = cp.listCheckpoints(b.target);
+
+			const flagged = [...metaA, ...metaB].filter((c) => c.outputsTruncated).map((c) => c.id).sort();
+			expect(flagged).toEqual(['flat-oldest', 'inline-old']);
+			for (const target of [a.target, b.target]) {
+				const onDisk = JSON.parse(readFileSync(cp.checkpointHistoryPaths(target).index, 'utf8'));
+				for (const c of onDisk.checkpoints) {
+					if (!flagged.includes(c.id)) continue;
+					expect(c).toMatchObject({ outputsTruncated: true, outputsStored: false, outputsError: expect.stringMatching(/budget/) });
+					expect(existsSync(join(cp.checkpointHistoryPaths(target).outputs, `${c.id}.json`))).toBe(false);
+				}
+			}
+			expect(existsSync(flatSidecar(ws, 'flat-oldest'))).toBe(false);
+
+			// The newest outputs within the budget restore byte for byte.
+			expect(cp.restoreCheckpoint(a.target, 'inline-newest').ok).toBe(true);
+			expect(outputText(nb2.listCells(a.target).find((c) => c.id === a.cellId))).toBe(big('N'));
+			expect(cp.restoreCheckpoint(b.target, 'inline-mid').ok).toBe(true);
+			expect(outputText(nb2.listCells(b.target).find((c) => c.id === b.cellId))).toBe(big('M'));
+
+			// The backup is the original file and still holds the dropped inline outputs.
+			const backup = readFileSync(`${legacyPath(ws)}.backup`, 'utf8');
+			expect(backup).toBe(original);
+			const held = JSON.parse(backup)['a.ipynb'].find((c: { id: string }) => c.id === 'inline-old');
+			expect(outputText(held.cells.find((c: { id: string }) => c.id === a.cellId))).toBe(big('O'));
+
+			const line = logs.getLogs().find((e) => e.source === 'checkpoints' && /Moved the checkpoint history/.test(e.message))!.message;
+			const inlineCount = Number(/(\d+) old checkpoint output\(s\) were dropped/.exec(line)?.[1]);
+			const flatCount = Number(/(\d+) old checkpoint output file\(s\) were dropped/.exec(line)?.[1]);
+			expect(inlineCount).toBe(1);
+			expect(flatCount).toBe(1);
+			expect(inlineCount + flatCount).toBe(flagged.length);
+			await waitForFlush();
+		} finally {
+			delete process.env.CELLAR_CHECKPOINT_OUTPUT_BUDGET_BYTES;
+		}
+	});
+
+	it('says nothing about dropped outputs when everything fits', async () => {
+		const { ws, a } = await legacyWorkspace();
+		const { cp } = await load(ws);
+		const logs = await import('../../src/lib/server/logs');
+		cp.listCheckpoints(a.target);
+		const line = logs.getLogs().find((e) => e.source === 'checkpoints' && /Moved the checkpoint history/.test(e.message))!.message;
+		expect(line).not.toMatch(/dropped/);
+	});
+});
+
 describe('the store-wide budget across notebook folders', () => {
 	it('sheds the oldest sidecar of a notebook that is not loaded, and flags it in that notebook\'s index', async () => {
 		const ws = await freshWorkspace();

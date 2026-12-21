@@ -468,6 +468,8 @@ function removeSidecar(h: History, id: string): void {
 	sidecarLedger?.delete(`${h.slug}/${id}`);
 }
 
+const BUDGET_SHED_REASON = 'shed to keep the checkpoint store under its size budget';
+
 /**
  * Drop a checkpoint's outputs: delete its sidecar and record that it no longer
  * holds them. The checkpoint itself survives and still restores its sources — this
@@ -523,7 +525,7 @@ function enforceOutputBudget(keepId: string): void {
 		const cp = owner.list.find((c) => c.id === id && c.outputsStored);
 		if (!cp) continue;
 		total -= entry.bytes;
-		shedOutputs(owner, cp, 'shed to keep the checkpoint store under its size budget');
+		shedOutputs(owner, cp, BUDGET_SHED_REASON);
 		markDirty(owner);
 	}
 }
@@ -733,7 +735,12 @@ function serializeIndex(key: string, list: Checkpoint[]): string {
  * notebook, holds every checkpoint id, and every sidecar it claims exists at the
  * expected size. Only then is the staging moved into place and the old file renamed
  * to `checkpoints.json.backup`, which is kept for the user to delete. The old flat
- * sidecars are removed last, since each now lives in its notebook's folder. Any
+ * sidecars are removed last, since each now lives in its notebook's folder.
+ *
+ * The moved outputs count against `outputBudgetBytes()` like any sidecar, so the
+ * split applies the budget itself: the newest that fit are moved, every older one is
+ * left out and its entry flagged as shed, and the log line says how many. Inline
+ * outputs left out are still in the backup; old flat sidecars left out are not. Any
  * failure before the rename deletes the staging folder and leaves the old file and
  * every old sidecar exactly as they were, and the store refuses with the reason.
  *
@@ -810,9 +817,16 @@ function ensureMigrated(): void {
 	splitDone = true;
 	splitFailure = null;
 	sidecarLedger = null; // the split added sidecars; count them afresh on the next budget pass
+	const budgetMb = Math.round(outputBudgetBytes() / (1024 * 1024));
 	logInfo(
 		'checkpoints',
 		`Moved the checkpoint history of ${installed.notebooks} notebook(s) from .cellar/checkpoints.json into one folder per notebook in .cellar/checkpoints/. ` +
+			(installed.droppedInline
+				? `${installed.droppedInline} old checkpoint output(s) were dropped to keep stored outputs within the ${budgetMb} MB budget; ${shown(backup)} still holds them. `
+				: '') +
+			(installed.droppedFlat
+				? `${installed.droppedFlat} old checkpoint output file(s) were dropped to keep stored outputs within the ${budgetMb} MB budget; they were separate files, not part of ${shown(backup)}, and it does not hold them. `
+				: '') +
 			`The old file is kept as ${shown(backup)}; delete it once you no longer need it.`
 	);
 }
@@ -820,6 +834,10 @@ function ensureMigrated(): void {
 /** What a finished split did, for the cleanup that follows its commit. */
 interface SplitResult {
 	notebooks: number;
+	/** Inline outputs left out to stay within the budget; the backup still holds them. */
+	droppedInline: number;
+	/** Old flat sidecars left out to stay within the budget; the backup does not hold them. */
+	droppedFlat: number;
 	/** Old flat sidecars that now live in a notebook folder, to remove once the old index is renamed. */
 	flatSidecars: string[];
 }
@@ -855,12 +873,41 @@ function splitLegacyStore(store: Record<string, Checkpoint[]>, staging: string):
 	} catch {}
 	const plans: SplitPlan[] = [];
 	const flatSidecars: string[] = [];
+	const existingByKey = new Map<string, Checkpoint[] | null>();
+	const candidates: { id: string; at: number; bytes: number }[] = [];
 	for (const key of Object.keys(store)) {
 		const list = store[key];
 		if (!list.length) continue;
+		const existing = readTargetIndex(join(root, slugFor(key)), key);
+		existingByKey.set(key, existing);
+		const kept = new Set(existing?.map((c) => c.id));
+		for (const old of list) {
+			if (kept.has(old.id)) continue;
+			const at = Number.isFinite(old.at) ? old.at : 0;
+			if (old.outputsStored) {
+				const flat = join(root, `${old.id}.json`);
+				if (existsSync(flat)) candidates.push({ id: `${key}\0${old.id}`, at, bytes: statSync(flat).size });
+			} else if (old.cells.some((c) => c?.outputs?.length)) {
+				candidates.push({ id: `${key}\0${old.id}`, at, bytes: Buffer.byteLength(JSON.stringify(old.cells.map((c) => c?.outputs ?? []))) });
+			}
+		}
+	}
+	// The budget, applied as `enforceOutputBudget` would: the newest outputs are kept
+	// while they fit beside the sidecars already in notebook folders, and every older
+	// one is left out, so none of them is staged only to be shed by the next checkpoint.
+	let room = outputBudgetBytes();
+	for (const e of scanSidecars().values()) room -= e.bytes;
+	const dropped = new Set<string>();
+	for (const c of candidates.sort((x, y) => y.at - x.at)) {
+		if (!dropped.size && c.bytes <= room) room -= c.bytes;
+		else dropped.add(c.id);
+	}
+	let droppedInline = 0;
+	let droppedFlat = 0;
+	for (const [key, existing] of existingByKey) {
+		const list = store[key];
 		const slug = slugFor(key);
 		const target = join(root, slug);
-		const existing = readTargetIndex(target, key);
 		const staged = join(staging, slug);
 		mkdirSync(join(staged, OUTPUTS_DIR), { recursive: true });
 		const kept = new Set(existing?.map((c) => c.id));
@@ -876,7 +923,18 @@ function splitLegacyStore(store: Record<string, Checkpoint[]>, staging: string):
 			}
 			const cp: Checkpoint = { ...old, cells: old.cells.map((c) => ({ ...c, outputs: [] })) };
 			const dest = join(staged, OUTPUTS_DIR, `${old.id}.json`);
-			if (old.outputsStored) {
+			if (dropped.has(`${key}\0${old.id}`)) {
+				if (old.outputsStored) {
+					droppedFlat++;
+					flatSidecars.push(join(root, `${old.id}.json`));
+				} else {
+					droppedInline++;
+				}
+				cp.outputsStored = false;
+				delete cp.outputBytes;
+				cp.outputsTruncated = true;
+				cp.outputsError = BUDGET_SHED_REASON;
+			} else if (old.outputsStored) {
 				const flat = join(root, `${old.id}.json`);
 				if (existsSync(flat)) {
 					linkOrCopy(flat, dest);
@@ -946,7 +1004,7 @@ function splitLegacyStore(store: Record<string, Checkpoint[]>, staging: string):
 		renameSync(join(plan.staged, INDEX_FILE), join(plan.target, INDEX_FILE));
 	}
 	rmSync(staging, { recursive: true, force: true });
-	return { notebooks: plans.length, flatSidecars };
+	return { notebooks: plans.length, droppedInline, droppedFlat, flatSidecars };
 }
 
 /**
