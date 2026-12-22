@@ -669,14 +669,15 @@ export function chatReadsBlockedCause(readRoot: unknown, notebookPath: unknown):
  *      where reading it beats the transcript it already holds.
  *   2. **`<root>/.cellar/` whole**, Cellar's own per-project state. What matters
  *      there is the checkpoint store, which snapshots full cells - hidden ones
- *      included - as a `checkpoints.json` index of sources + metadata plus one
- *      output sidecar per checkpoint at `checkpoints/<id>.json`: the same content
- *      rule 1 denies, reachable through a back door. It is denied as a DIRECTORY
- *      rather than as any one file: everything under it is Cellar runtime state
- *      the model needs none of, and a directory rule covers whatever is added
- *      there later instead of silently going stale - which is exactly what
- *      happened when the outputs moved out of the index into those sidecars, with
- *      no edit to this policy.
+ *      included - as one folder per notebook under `checkpoints/`, holding an
+ *      index of sources + metadata plus one output sidecar per checkpoint: the
+ *      same content rule 1 denies, reachable through a back door. It is denied as
+ *      a DIRECTORY rather than as any one file: everything under it is Cellar
+ *      runtime state the model needs none of, and a directory rule covers
+ *      whatever is added there later instead of silently going stale - which is
+ *      exactly what happened twice, when the outputs moved out of the index into
+ *      sidecars and when the one index split into one per notebook, with no edit
+ *      to this policy.
  *   3. **Every `.ipynb` FILE in the workspace**, unless the person opted OTHER
  *      notebooks in. Off (the default) the reply still reads `.py`, `.md` and
  *      data files; on, other notebooks open up while rules 1 and 2 stand either

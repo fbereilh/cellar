@@ -1700,7 +1700,7 @@ function destructiveCheckpoint(
 		return {
 			ok: false,
 			refused: 'outputs_unrecoverable',
-			reason: `nothing was changed: no pre-action checkpoint could be taken (${cp.outputsError ?? 'unknown error'}), so undo could not restore anything this call changes. Repair the workspace's .cellar/checkpoints.json or move it aside, then retry - or pass allow_unrecoverable:true to proceed knowingly.`
+			reason: `nothing was changed: no pre-action checkpoint could be taken (${cp.outputsError ?? 'unknown error'}), so undo could not restore anything this call changes. Fix that, then retry - or pass allow_unrecoverable:true to proceed knowingly.`
 		};
 	}
 	if (cp.outputsTruncated && !allowUnrecoverable) {
@@ -1801,7 +1801,7 @@ export function removeCells(ids: string[], nb?: string | null, { allowUnrecovera
 				return {
 					ok: false as const,
 					refused: 'outputs_unrecoverable' as const,
-					reason: `nothing was changed: no pre-action checkpoint could be taken (${cp.outputsError ?? 'unknown error'}), so undo could not restore anything this call changes. Repair the workspace's .cellar/checkpoints.json or move it aside, then retry - or pass allow_unrecoverable:true to proceed knowingly.`
+					reason: `nothing was changed: no pre-action checkpoint could be taken (${cp.outputsError ?? 'unknown error'}), so undo could not restore anything this call changes. Fix that, then retry - or pass allow_unrecoverable:true to proceed knowingly.`
 				};
 			}
 			undo = undoWarning(cp);

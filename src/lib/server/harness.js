@@ -639,7 +639,7 @@ export function configureHarness(name, dir, opts = {}) {
  *      one-off write — delete `.mcp.json` and the next `cellar` puts it back.
  *
  * SCOPE: per-workspace, in the same `.cellar/harness.json` the prompt already
- * used (gitignored, port-independent, beside `checkpoints.json` and the UI
+ * used (gitignored, port-independent, beside the checkpoint history and the UI
  * store). Deliberately not a global file: which agent you point at a project is
  * a property of that project, and a fresh clone should get the defaults rather
  * than inherit another machine's answer.

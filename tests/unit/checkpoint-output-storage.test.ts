@@ -2,11 +2,11 @@
  * Checkpoint OUTPUT storage: the half that decides whether "undo" after an agent
  * destroyed a notebook's results actually gives them back.
  *
- * Outputs used to be stored INLINE in the single `.cellar/checkpoints.json` index,
- * which is held in memory and re-serialized on every write - so a per-snapshot
- * `MAX_SNAPSHOT_BYTES` (2 MB) cap had to drop them, and it dropped them for exactly
- * the output-heavy notebook `clear_outputs` exists to shed weight from. They now
- * live one file per checkpoint at `.cellar/checkpoints/<id>.json`. The bound is a
+ * Outputs used to be stored INLINE in the checkpoint index, which is held in memory
+ * and re-serialized on every write - so a per-snapshot `MAX_SNAPSHOT_BYTES` (2 MB)
+ * cap had to drop them, and it dropped them for exactly the output-heavy notebook
+ * `clear_outputs` exists to shed weight from. They now live one file per checkpoint
+ * in the notebook's history folder, at `.cellar/checkpoints/<slug>/outputs/<id>.json`. The bound is a
  * store-wide budget whose eviction is NEWEST-WINS, and the only per-snapshot cap left
  * is the RECOVERABLE tier's - which rides with that tier's throttle, on the one fact
  * that what a recoverable action overwrites can be produced again. The destructive
@@ -29,7 +29,7 @@ type Nb = typeof import('../../src/lib/server/notebook');
 
 /**
  * A fresh workspace AND a fresh module graph. The store's cache is module-level and
- * loads once, so a test that hand-writes a `checkpoints.json` (the legacy-shape case)
+ * loads once, so a test that hand-writes an index (the legacy-shape case)
  * or expects the one-shot orphan sweep to run must not share a module instance with
  * the tests around it.
  */
@@ -53,13 +53,22 @@ async function freshWorkspace(): Promise<{ ws: string; cp: Cp; nb: Nb }> {
 let started = false;
 
 const out = (text: string) => [{ output_type: 'stream' as const, name: 'stdout' as const, text }];
-const sidecarDir = (ws: string) => join(ws, '.cellar', 'checkpoints');
-const sidecars = (ws: string) => (existsSync(sidecarDir(ws)) ? readdirSync(sidecarDir(ws)).filter((f) => f.endsWith('.json')) : []);
+const historyRoot = (ws: string) => join(ws, '.cellar', 'checkpoints');
+/** Every outputs sidecar in the workspace, across every notebook's history folder. */
+const sidecars = (ws: string) =>
+	existsSync(historyRoot(ws))
+		? readdirSync(historyRoot(ws))
+				.flatMap((slug) => {
+					const dir = join(historyRoot(ws), slug, 'outputs');
+					return existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => join(dir, f)) : [];
+				})
+				.sort()
+		: [];
 const outputText = (c: { outputs?: unknown[] }) => (c.outputs?.[0] as { text?: string } | undefined)?.text;
 
 /**
  * The index write is debounced (`WRITE_DEBOUNCE_MS`, 250ms) on an unref'd timer, so a
- * test that reads `checkpoints.json` off disk - or re-imports the module to make it
+ * test that reads an index off disk - or re-imports the module to make it
  * load from disk - has to let that land. Waiting beats exporting a test-only flush
  * from the module under test.
  */
@@ -100,15 +109,15 @@ describe('outputs survive a checkpoint whatever their size', () => {
 		cp.createCheckpoint(target, { trigger: 'agent' });
 		await waitForFlush();
 
-		const index = readFileSync(join(ws, '.cellar', 'checkpoints.json'), 'utf8');
+		const index = readFileSync(cp.checkpointHistoryPaths(target).index, 'utf8');
 		// The index is what is held in memory and rewritten on EVERY change, so a
 		// snapshot's outputs sitting in it is what forced the cap in the first place.
 		expect(index).not.toContain('UNIQUE_OUTPUT_MARKER_');
-		expect(index).toContain('"outputsStored": true');
+		expect(index).toContain('"outputsStored":true');
 		// ...and they are in the sidecar instead.
 		const files = sidecars(ws);
 		expect(files).toHaveLength(1);
-		expect(readFileSync(join(sidecarDir(ws), files[0]), 'utf8')).toContain('UNIQUE_OUTPUT_MARKER_');
+		expect(readFileSync(files[0], 'utf8')).toContain('UNIQUE_OUTPUT_MARKER_');
 	});
 });
 
@@ -185,7 +194,7 @@ describe('the per-snapshot cap and the synchronous index write belong to ONE tie
 		expect(recoverable.cellCount, 'the sources and metadata are still snapshotted').toBe(2);
 		expect(sidecars(ws), 'no sidecar was written at all').toHaveLength(0);
 		expect(
-			existsSync(join(ws, '.cellar', 'checkpoints.json')),
+			existsSync(cp.checkpointHistoryPaths(target).index),
 			'and nothing was flushed synchronously - this tier destroys nothing'
 		).toBe(false);
 
@@ -193,7 +202,7 @@ describe('the per-snapshot cap and the synchronous index write belong to ONE tie
 		expect(destructive.outputsTruncated, 'the destructive tier is uncapped').toBe(false);
 		expect(sidecars(ws), 'the same outputs, this time stored').toHaveLength(1);
 		// ...and its undo record is on disk before the destruction it protects is.
-		expect(readFileSync(join(ws, '.cellar', 'checkpoints.json'), 'utf8')).toContain(destructive.id);
+		expect(readFileSync(cp.checkpointHistoryPaths(target).index, 'utf8')).toContain(destructive.id);
 	});
 
 	it('keeps a recoverable checkpoint UNDER the cap on the debounced index write', async () => {
@@ -206,9 +215,9 @@ describe('the per-snapshot cap and the synchronous index write belong to ONE tie
 		// The index must still be waiting on the 250ms debounce: a run checkpoint
 		// destroys nothing, so it has no window to close and may not pay a synchronous
 		// whole-file index write on the highest-frequency agent action there is.
-		expect(existsSync(join(ws, '.cellar', 'checkpoints.json')), 'still debounced').toBe(false);
+		expect(existsSync(cp.checkpointHistoryPaths(target).index), 'still debounced').toBe(false);
 		await waitForFlush();
-		expect(existsSync(join(ws, '.cellar', 'checkpoints.json')), 'and it lands on the debounce').toBe(true);
+		expect(existsSync(cp.checkpointHistoryPaths(target).index), 'and it lands on the debounce').toBe(true);
 	});
 });
 
@@ -265,11 +274,12 @@ describe('a dropped checkpoint takes its sidecar with it', () => {
 		await waitForFlush();
 
 		// A sidecar whose checkpoint never made it into the index.
-		mkdirSync(sidecarDir(ws), { recursive: true });
-		writeFileSync(join(sidecarDir(ws), 'deadbeef-orphan.json'), '[[]]');
+		const outputs = cp.checkpointHistoryPaths(target).outputs;
+		mkdirSync(outputs, { recursive: true });
+		writeFileSync(join(outputs, 'deadbeef-orphan.json'), '[[]]');
 		expect(sidecars(ws)).toHaveLength(2);
 
-		// The sweep runs once, on the first store load of a process.
+		// The sweep runs when a process first loads that notebook's index.
 		vi.resetModules();
 		const cp2 = await import('../../src/lib/server/checkpoints');
 		cp2.listCheckpoints(target);
@@ -308,7 +318,7 @@ describe('shapes this module did not write', () => {
 		const { target, cellId } = notebookWithOutput(nb, 'unreadable.ipynb', 'gone');
 		const snap = cp.createCheckpoint(target, { trigger: 'agent' });
 		// The file is deleted out from under the index (a hand-cleaned `.cellar/`).
-		rmSync(join(sidecarDir(ws), `${snap.id}.json`));
+		rmSync(join(cp.checkpointHistoryPaths(target).outputs, `${snap.id}.json`));
 		nb.setSource(cellId, 'changed()', target);
 
 		const r = cp.restoreCheckpoint(target, snap.id);
