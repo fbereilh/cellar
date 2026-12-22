@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
 	mkdtempSync,
 	mkdirSync,
@@ -8,6 +8,7 @@ import {
 	unlinkSync,
 	watch
 } from 'node:fs';
+import { setTimeout as realSleep } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -112,6 +113,94 @@ async function arm(rel: string, content?: string): Promise<void> {
 	await sleep(WATCH_ARM_MS);
 }
 
+/**
+ * Fake time between the writes of a burst: half the settle debounce. Six writes
+ * therefore span 2.5 x `SETTLE_MS`, so a watcher that fired a fixed time after
+ * the FIRST event, rather than after the last, would deliver mid-burst.
+ */
+const BURST_GAP_MS = SETTLE_MS / 2;
+
+/**
+ * What a descheduled CI runner looks like to the event loop: wall-clock time
+ * passes and nothing runs. It is run from `setImmediate` on purpose. The process
+ * then wakes into a fresh timers phase with every timer that came due already
+ * expired, as it does after the OS deschedules it. A busy-wait inside a timer
+ * callback does not show this, because Node runs the rest of that timers phase
+ * with the clock it read before the wait.
+ */
+function runnerStall(ms: number): Promise<void> {
+	return new Promise((resolve) =>
+		setImmediate(() => {
+			const end = performance.now() + ms;
+			while (performance.now() < end) {
+				/* the runner is descheduled */
+			}
+			resolve();
+		})
+	);
+}
+
+/**
+ * Write a burst of six versions of one file and require ONE notification
+ * carrying the last of them, optionally with a runner stall after one write.
+ *
+ * The settle debounce runs on a FAKE clock that only this function advances.
+ * With a wall clock the burst is only a burst if the runner keeps up: a stall
+ * longer than `SETTLE_MS` between two writes means the writer really was quiet
+ * that long, and the watcher correctly delivers the content at that point as a
+ * change of its own. That is the 2-instead-of-1 failure CI hit. The watcher's
+ * events are still real: after each write the test waits, in real time, until
+ * the watcher has restarted its debounce since the last step. So every step
+ * lands while a settle is pending, on every platform, macOS's batched FSEvents
+ * included, and no step can let the quiet period run out unseen.
+ */
+async function expectBurstDebouncedToOne(stallAfterWrite?: number): Promise<void> {
+	const abs = join(ws, 'burst.md');
+	writeFileSync(abs, 'start\n');
+	await arm('burst.md', 'start\n');
+
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+	// Count the debounce (re)arms by wrapping the fake `setTimeout` by hand. A
+	// `vi.spyOn` would sit in vitest's mock registry, and a later
+	// `restoreAllMocks` would put this test's dead fake clock back as the global.
+	const fakeSetTimeout = globalThis.setTimeout;
+	let debounceArms = 0;
+	globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+		if (ms === SETTLE_MS) debounceArms++;
+		return fakeSetTimeout(fn, ms);
+	}) as typeof setTimeout;
+
+	try {
+		for (let i = 1; i <= 6; i++) {
+			const armsBefore = debounceArms;
+			writeFileSync(abs, `burst-${i}\n`);
+			const started = Date.now();
+			while (debounceArms === armsBefore) {
+				if (Date.now() - started > WAIT_MS)
+					throw new Error(`write ${i} did not restart the ${SETTLE_MS}ms settle debounce`);
+				await realSleep(1);
+			}
+			if (i === stallAfterWrite) await runnerStall(SETTLE_MS * 2);
+			vi.advanceTimersByTime(BURST_GAP_MS);
+			// Every step re-armed the debounce, so the quiet period never elapsed.
+			expect(seen).toEqual([]);
+		}
+
+		vi.advanceTimersByTime(SETTLE_MS);
+		expect(seen.map((c) => c.content)).toEqual(['burst-6\n']);
+
+		// Late duplicate events of the burst re-check the file and find no change.
+		await realSleep(SETTLE_MS);
+		vi.advanceTimersByTime(SETTLE_MS);
+		expect(seen).toHaveLength(1);
+	} finally {
+		// Settle timers still pending belong to the fake clock: clear them on it.
+		unwatchAll();
+		globalThis.setTimeout = fakeSetTimeout;
+		vi.useRealTimers();
+	}
+}
+
 beforeEach(() => {
 	ws = mkdtempSync(join(tmpdir(), 'cellar-filewatch-'));
 	process.env.CELLAR_WORKSPACE = ws;
@@ -162,18 +251,14 @@ describe('external file watcher', () => {
 	});
 
 	it('debounces a burst into ONE notification carrying the final content', async () => {
-		const abs = join(ws, 'burst.md');
-		writeFileSync(abs, 'start\n');
-		await arm('burst.md', 'start\n');
+		await expectBurstDebouncedToOne();
+	});
 
-		for (let i = 1; i <= 6; i++) {
-			writeFileSync(abs, `burst-${i}\n`);
-			await sleep(5);
-		}
-		await sleep(SETTLE_MS * 5);
-
-		expect(seen).toHaveLength(1);
-		expect(seen[0].content).toBe('burst-6\n');
+	it('still debounces the burst to ONE when the runner stalls mid-burst', async () => {
+		// The CI flake, pinned. On a wall clock this stall split the burst into two
+		// notifications every time. On the fake clock the burst is defined by the
+		// watcher's own timers, so a slow runner cannot change the answer.
+		await expectBurstDebouncedToOne(3);
 	});
 
 	it("suppresses Cellar's own write as an echo, and still delivers the next real edit", async () => {
